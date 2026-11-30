@@ -1,8 +1,14 @@
-from datetime import datetime
+from datetime import datetime, time
 
 from sqlalchemy import select
 
-from database import Student, session_scope
+from app.database import Student, session_scope
+
+
+def _fmt(t: time) -> str:
+    """app.database stores time columns as datetime.time; roster_logic works
+    on 'HH:MM' strings, so convert at the boundary."""
+    return t.strftime("%H:%M")
 
 
 def read_timetable():
@@ -10,15 +16,17 @@ def read_timetable():
         students = session.scalars(
             select(Student).order_by(Student.day_of_week, Student.start_time)
         ).all()
-    return [
-        {
-            "day": student.day_of_week,
-            "start": student.start_time,
-            "end": student.end_time,
-            "students": student.name,
-        }
-        for student in students
-    ]
+        # Build plain dicts *inside* the session — accessing attributes after
+        # the session closes raises DetachedInstanceError.
+        return [
+            {
+                "day": student.day_of_week,
+                "start": _fmt(student.start_time),
+                "end": _fmt(student.end_time),
+                "students": student.name,
+            }
+            for student in students
+        ]
 
 def timetable_to_text():
     lines = []
@@ -63,8 +71,8 @@ def add_student_to_student_roster(name: str, start_time: str, end_time: str):
         timetable = [
             {
                 "day": student.day_of_week,
-                "start": student.start_time,
-                "end": student.end_time,
+                "start": _fmt(student.start_time),
+                "end": _fmt(student.end_time),
                 "students": student.name,
             }
             for student in students
@@ -80,9 +88,13 @@ def add_student_to_student_roster(name: str, start_time: str, end_time: str):
         session.add(
             Student(
                 name=name,
-                start_time=start_time,
-                end_time=end_time,
+                start_time=datetime.strptime(start_time, "%H:%M").time(),
+                end_time=datetime.strptime(end_time, "%H:%M").time(),
                 day_of_week="Saturday",
+                # phone_no is NOT NULL in the real schema but the bot flow
+                # doesn't collect it (WhatsApp numbers come from
+                # student_data.json) — store empty for now.
+                phone_no="",
             )
         )
 

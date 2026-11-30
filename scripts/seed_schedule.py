@@ -1,4 +1,6 @@
-from bot.database import Student, create_tables, session_scope
+from datetime import datetime
+
+from app.database import Student, session_scope
 
 schedule = [
     {"day": "Saturday", "start": "09:00", "end": "09:30", "students": "Emmett"},
@@ -17,16 +19,16 @@ schedule = [
 
 
 def seed_schedule() -> int:
-    create_tables()
     inserted_count = 0
     with session_scope() as session:
         for slot in schedule:
             session.add(
                 Student(
                     name=slot["students"],
-                    start_time=slot["start"],
-                    end_time=slot["end"],
+                    start_time=datetime.strptime(slot["start"], "%H:%M").time(),
+                    end_time=datetime.strptime(slot["end"], "%H:%M").time(),
                     day_of_week=slot["day"],
+                    phone_no="",
                 )
             )
             inserted_count += 1

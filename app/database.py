@@ -1,16 +1,29 @@
 import os
+from contextlib import contextmanager
 from datetime import date, time
+from typing import Iterator
 
 from dotenv import load_dotenv
 from sqlalchemy import BigInteger, Date, ForeignKey, Integer, String, Time, create_engine
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 load_dotenv()
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 engine = create_engine(DATABASE_URL)
+
+
+@contextmanager
+def session_scope() -> Iterator[Session]:
+    with Session(engine) as session:
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
 
 class Base(DeclarativeBase):

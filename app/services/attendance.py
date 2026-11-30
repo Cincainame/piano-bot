@@ -1,11 +1,16 @@
 from datetime import date
 
-from app.services.students import get_student
-from fastapi import HTTPException
-
+from app.exceptions import AppError
 from app.schemas import AbsenceCreate
 from app.services.supabase_client import supabase
-from app.services.term import get_latest_term_id, get_term_db
+from app.services.term import get_latest_term_id
+
+
+def _to_ddmm(raw) -> str:
+    """Supabase returns DATE columns as ISO strings ('2026-11-04');
+    build_full_schedule expects 'dd-mm' strings."""
+    d = date.fromisoformat(raw) if isinstance(raw, str) else raw
+    return d.strftime("%d-%m")
 
 def get_replacement_dates(student_id: int, term_id: int):
     replacement_dates = []
@@ -20,7 +25,7 @@ def get_replacement_dates(student_id: int, term_id: int):
     )
     
     for record in data:
-        replacement_dates.append(record["replacement_date"])
+        replacement_dates.append(_to_ddmm(record["replacement_date"]))
     
     return replacement_dates
 
@@ -37,33 +42,27 @@ def get_absent_dates(student_id: int, term_id: int):
     )
     
     for record in data:
-        absent_dates.append(record["absent_date"])
+        absent_dates.append(_to_ddmm(record["absent_date"]))
     
     return absent_dates
 
 def get_student_attendance(student_id: int, term_id: int):
-    absent_dates = get_absent_dates(student_id, term_id)
-    replacement_dates = get_replacement_dates(student_id, term_id)
-    
-    student = get_student(student_id)
-    term = get_term_db(term_id)
-    
-    return absent_dates
+    return get_absent_dates(student_id, term_id)
 
 def create_absence(record: AbsenceCreate):
     if record.term_id is None or record.term_id == 0:
         # If term_id is not provided, fetch the latest term_id for the student
         latest_term_id = get_latest_term_id(record.student_id)
         if latest_term_id is None:
-            raise HTTPException(status_code=400, detail="No term found for the student")
+            raise AppError(status_code=400, detail="No term found for the student")
         record.term_id = latest_term_id
 
     if check_existing_absence(record.student_id, record.term_id, record.absent_date):
-        raise HTTPException(status_code=400, detail="Absence record already exists for this student, term, and date.")
+        raise AppError(status_code=400, detail="Absence record already exists for this student, term, and date.")
 
     data = supabase.table("absence").insert(record.model_dump(mode="json")).execute().data
     if not data:
-        raise HTTPException(status_code=400, detail="Insert failed")
+        raise AppError(status_code=400, detail="Insert failed")
     return data[0]
 
 def check_existing_absence(student_id: int, term_id: int, absent_date: date) -> bool:

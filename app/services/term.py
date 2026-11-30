@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import HTTPException
+from app.exceptions import AppError
 
 from app.schemas import TermCreate, TermResponse
 from app.services.supabase_client import supabase
@@ -15,13 +15,13 @@ def get_term_db(term_id: int) -> TermResponse:
     )
     
     if not data:
-        raise HTTPException(status_code=404, detail="Term not found")
+        return None
     return TermResponse(**data[0])
 
 def add_term_db(record: TermCreate):
     data = supabase.table("term").insert(record.model_dump()).execute().data
     if not data:
-        raise HTTPException(status_code=400, detail="Insert failed")
+        raise AppError(status_code=400, detail="Insert failed")
     return data[0]
 
 
@@ -38,7 +38,7 @@ def add_term_if_needed(student_id: int):
     if not existing_record or existing_record["term"][-1] < current_month: 
         return add_term_db(record)
     else:
-        raise HTTPException(status_code=400, detail="Cannot add term for this student yet. Last term month is greater than or equal to current month.")  
+        raise AppError(status_code=400, detail="Cannot add term for this student yet. Last term month is greater than or equal to current month.")
 
 
 def get_latest_term_id(student_id: int) -> int | None:

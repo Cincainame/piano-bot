@@ -1,13 +1,14 @@
 from google import genai
 from google.genai import types, errors
-import json
 from config import GEMINI_API_KEY
-from prompt import PHOTO_PROMPT, SYSTEM_INSTRUCTION, VOICE_PROMPT
-from schedule_logic import build_roster_block, parse_roster
+from datetime import datetime
+
+from prompt import SYSTEM_INSTRUCTION
+from schedule_logic import parse_roster
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-GEMINI_MODEL = "gemini-3.6-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 # The tool `name` strings below are dispatched in bot/main.py (e.g.
 # "get_student_roster", "add_student_to_student_roster"). Keep them in sync
@@ -88,7 +89,7 @@ def _build_tools() -> types.Tool:
         ),
         types.FunctionDeclaration(
             name="report_absence",
-            description="Report that one or more students will be absent on a date (dd-mm format), and rebuild their schedule around it.",
+            description="Report that one or more students will be absent on a date (dd-mm-yyyy format), and rebuild their schedule around it. Resolve relative dates like 'today' or 'tomorrow' using the date given in the system instruction.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"absences": types.Schema(type="ARRAY", items=absence_item)},
@@ -99,11 +100,17 @@ def _build_tools() -> types.Tool:
 
 
 def _route(contents):
+    today = datetime.now().strftime("`%d-%m-%Y (%A)")
+    system_instruction = (
+        f"{SYSTEM_INSTRUCTION}\n\nToday's date is {today}. "
+        "When the user says 'today' or 'tomorrow', resolve it to the actual "
+        "date in dd-mm-yyyy format before calling a tool."
+    )
     response = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=system_instruction,
             tools=[_build_tools()],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
         )
@@ -130,24 +137,3 @@ def route_audio(audio_bytes: bytes):
     except Exception as e:
         print(f"Error routing audio: {e}")
         return None, None
-
-def extract_from_photo(image_bytes: bytes) -> list:
-    prompt = PHOTO_PROMPT.replace("__ROSTER__", build_roster_block())
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[
-            prompt,
-            types.Part.from_bytes(data=image_bytes, mime_type="image/png")
-        ]
-    )
-    return json.loads(response.text.strip().strip("```json").strip("```"))
-
-def extract_from_voice(audio_bytes: bytes) -> dict:
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[
-            VOICE_PROMPT,
-            types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg")
-        ]
-    )
-    return json.loads(response.text.strip().strip("```json").strip("```"))

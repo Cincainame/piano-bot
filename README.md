@@ -19,13 +19,12 @@ PostgreSQL driver used by SQLAlchemy — set `DATABASE_URL` to a
    ## Project layout
 
    - `bot/` contains the Telegram bot and scheduling/database logic.
-   - `app/` contains the FastAPI API, routers, schemas, and services.
+   - `app/` contains the shared services, schemas, and exceptions the bot calls directly.
    - `scripts/` contains database seed scripts.
    - `data/` contains roster and student data files.
    - `alembic/` contains database migrations.
 
-   Run the bot with `pipenv run python -m bot.main` and the API with
-   `pipenv run uvicorn app.main:app --reload`.
+   Run the bot with `pipenv run python -m bot.main`.
 
 The script inserts one row per student. `Edelle and Ellysha` becomes two rows
 with the same lesson time. Do not commit `.env`.

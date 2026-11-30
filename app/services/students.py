@@ -1,5 +1,5 @@
 
-from fastapi import HTTPException
+from app.exceptions import AppError
 
 from app.schemas import StudentResponse
 from app.services.supabase_client import supabase
@@ -17,7 +17,7 @@ def get_student(student_id: int) -> StudentResponse:
         .data
     )
     if not data:
-        raise HTTPException(status_code=404, detail="Student not found")
+        raise AppError(status_code=404, detail="Student not found")
     return StudentResponse(**data[0])
 
 def get_student_by_name(name: str) -> StudentResponse:
@@ -29,5 +29,5 @@ def get_student_by_name(name: str) -> StudentResponse:
         .data
     )
     if not data:
-        raise HTTPException(status_code=404, detail="Student not found")
+        raise AppError(status_code=404, detail="Student not found")
     return StudentResponse(**data[0])

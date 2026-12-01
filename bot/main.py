@@ -23,7 +23,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 from app.exceptions import AppError
 from app.services.term import get_latest_term
-from app.services.students import get_student_by_name
+from app.services.students import get_all_students, get_student_by_name
 from app.services.attendance import get_absent_dates, get_replacement_dates
 from app.services import attendance as attendance_services
 from app.schemas import AbsenceCreate, ReplacementCreate
@@ -36,10 +36,13 @@ from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-PENDING_ADD_STUDENT_KEY = "pending_add_student"
+PENDING_ACTION_KEY = "pending_action"
 ADD_STUDENT_CONFIRM_CALLBACK = "add_student_confirm"
 ADD_STUDENT_EDIT_CALLBACK = "add_student_edit"
 ADD_STUDENT_CANCEL_CALLBACK = "add_student_cancel"
+REPORT_CONFIRM_CALLBACK = "report_confirm"
+REPORT_CANCEL_CALLBACK = "report_cancel"
+REPORT_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement")
 
 YEAR = date.today().year
 
@@ -61,17 +64,17 @@ def build_wa_link(parent_number: str, message: str) -> str:
     return shortened_message
 
 
-def _get_pending_add_student(context: ContextTypes.DEFAULT_TYPE):
-    return context.user_data.get(PENDING_ADD_STUDENT_KEY)
+def _get_pending_action(context: ContextTypes.DEFAULT_TYPE):
+    return context.user_data.get(PENDING_ACTION_KEY)
 
 
-def _clear_pending_add_student(context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.pop(PENDING_ADD_STUDENT_KEY, None)
+def _clear_pending_action(context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop(PENDING_ACTION_KEY, None)
 
 
-def _set_pending_add_student(context: ContextTypes.DEFAULT_TYPE, args: dict, stage: str):
-    context.user_data[PENDING_ADD_STUDENT_KEY] = {
-        "intent": "add_student_to_student_roster",
+def _set_pending_action(context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict, stage: str):
+    context.user_data[PENDING_ACTION_KEY] = {
+        "intent": intent,
         "args": args,
         "stage": stage,
     }
@@ -109,11 +112,118 @@ def _pending_add_student_summary(args: dict) -> str:
 
 
 async def _prompt_add_student_confirmation(message, context: ContextTypes.DEFAULT_TYPE, args: dict):
-    _set_pending_add_student(context, args, stage="awaiting_confirmation")
+    _set_pending_action(context, "add_student_to_student_roster", args, stage="awaiting_confirmation")
     await message.reply_text(
         _pending_add_student_summary(args) + "\n\nWhat would you like to do next?",
         reply_markup=_pending_add_student_keyboard(),
     )
+
+
+def _report_confirmation_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("Confirm ✅", callback_data=REPORT_CONFIRM_CALLBACK),
+            InlineKeyboardButton("Cancel ❌", callback_data=REPORT_CANCEL_CALLBACK),
+        ]
+    ])
+
+
+def _pending_report_summary(intent: str, args: dict) -> str:
+    if intent == "report_teacher_absence":
+        # One entry marks EVERY student absent on that date — compact summary, no name list
+        n = len(get_all_students())
+        lines = [f"• All {n} students absent on {a['absent_date']}" for a in args["absences"]]
+    elif intent == "report_absence":
+        lines = [f"• {a['name']} absent on {a['absent_date']}" for a in args["absences"]]
+    else:  # report_replacement
+        lines = [f"• {a['name']} replacement on {a['replacement_date']}" for a in args["replacements"]]
+    return "You sure this correct ah:\n" + "\n".join(lines)
+
+
+async def _prompt_report_confirmation(message, context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict):
+    _set_pending_action(context, intent, args, stage="awaiting_confirmation")
+    await message.reply_text(
+        _pending_report_summary(intent, args) + "\n\nWhat would you like to do next?",
+        reply_markup=_report_confirmation_keyboard(),
+    )
+
+
+async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict):
+    """Runs the actual record-creation loops (moved out of dispatch) once the
+    user taps Confirm on a pending report action."""
+    if intent == "report_teacher_absence":
+        all_students = get_all_students()
+        await message.reply_text(f"Processing absence report for {len(all_students)}...")
+        for absence in args["absences"]:
+            absent_date = absence["absent_date"]
+            for student in all_students:
+                student_name = student.name
+                try:
+                    record = AbsenceCreate(
+                        student_id=student.id,
+                        absent_date=_to_yyyymmdd_date(absent_date),
+                    )
+                    created = attendance_services.create_absence(record)
+                    await message.reply_text(
+                        f"✅ Recorded {student_name} absent on {absent_date} "
+                        f"(term {created.get('term_id', '?')})."
+                    )
+                except AppError as e:
+                    # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
+                    await message.reply_text(f"⚠️ {student_name}: {e.detail}")
+                except ValueError:
+                    await message.reply_text(
+                        f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
+                    )
+        await message.reply_text("All done! 🥳")
+    elif intent == "report_absence":
+        await message.reply_text(f"Processing absence report for {len(args['absences'])} students...")
+        for absence in args["absences"]:
+            student_name = absence["name"]
+            absent_date = absence["absent_date"]
+            try:
+                student = get_student_by_name(student_name)
+
+                record = AbsenceCreate(
+                    student_id=student.id,
+                    absent_date=_to_yyyymmdd_date(absent_date),
+                )
+                created = attendance_services.create_absence(record)
+                await message.reply_text(
+                    f"✅ Recorded {student_name} absent on {absent_date} "
+                    f"(term {created.get('term_id', '?')})."
+                )
+            except AppError as e:
+                # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
+                await message.reply_text(f"⚠️ {student_name}: {e.detail}")
+            except ValueError:
+                await message.reply_text(
+                    f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
+                )
+    elif intent == "report_replacement":
+        await message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
+        for replacement in args["replacements"]:
+            student_name = replacement["name"]
+            replacement_date = replacement["replacement_date"]
+            try:
+                student = get_student_by_name(student_name)
+
+                record = ReplacementCreate(
+                    student_id=student.id,
+                    replacement_date=_to_yyyymmdd_date(replacement_date),
+                )
+                created = attendance_services.create_replacement(record)
+                await message.reply_text(
+                    f"✅ Recorded {student_name} replacement on {replacement_date} "
+                    f"(term {created.get('term_id', '?')})."
+                )
+            except AppError as e:
+                # 404 student not found / 400 duplicate replacement or no term — user-facing, not a crash
+                await message.reply_text(f"⚠️ {student_name}: {e.detail}")
+            except ValueError:
+                await message.reply_text(
+                    f"⚠️ {student_name}: couldn't read date '{replacement_date}' — expected dd-mm (e.g. 04-07)."
+                )
 
 
 async def _finalize_add_student(message, context: ContextTypes.DEFAULT_TYPE, args: dict):
@@ -122,7 +232,7 @@ async def _finalize_add_student(message, context: ContextTypes.DEFAULT_TYPE, arg
         start_time=args["start_time"],
         end_time=args["end_time"],
     )
-    _clear_pending_add_student(context)
+    _clear_pending_action(context)
     await message.reply_text(f"Added {args['name']} to the roster.")
     await message.reply_text(f"Updated roster:\n{roster_logic.timetable_to_text()}")
 
@@ -158,55 +268,15 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         await update.message.reply_text(f"Current student roster:\n{roster}")
     elif intent == "add_student_to_student_roster":
         await _prompt_add_student_confirmation(update.message, context, args)
-    elif intent == "report_absence":
-        await update.message.reply_text(f"Processing absence report for {len(args['absences'])} students...")
-        for absence in args["absences"]:
-            student_name = absence["name"]
-            absent_date = absence["absent_date"]
-            try:
-                student = get_student_by_name(student_name)  
-                
-                record = AbsenceCreate(
-                    student_id=student.id,
-                    absent_date=_to_yyyymmdd_date(absent_date),
-                )
-                created = attendance_services.create_absence(record)
-                await update.message.reply_text(
-                    f"✅ Recorded {student_name} absent on {absent_date} "
-                    f"(term {created.get('term_id', '?')})."
-                )
-            except AppError as e:
-                # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
-                await update.message.reply_text(f"⚠️ {student_name}: {e.detail}")
-            except ValueError:
-                await update.message.reply_text(
-                    f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
-                )
-    elif intent == "report_replacement":
-        await update.message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
-        for replacement in args["replacements"]:
-            student_name = replacement["name"]
-            replacement_date = replacement["replacement_date"]
-            try:
-                student = get_student_by_name(student_name)  
-                
-                record = ReplacementCreate(
-                    student_id=student.id,
-                    replacement_date=_to_yyyymmdd_date(replacement_date),
-                )
-                created = attendance_services.create_replacement(record)
-                await update.message.reply_text(
-                    f"✅ Recorded {student_name} replacement on {replacement_date} "
-                    f"(term {created.get('term_id', '?')})."
-                )
-            except AppError as e:
-                # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
-                await update.message.reply_text(f"⚠️ {student_name}: {e.detail}")
-            except ValueError:
-                await update.message.reply_text(
-                    f"⚠️ {student_name}: couldn't read date '{replacement_date}' — expected dd-mm (e.g. 04-07)."
-                )
-        
+    elif intent in REPORT_INTENTS:
+        # Guard against an empty list — the per-key missing-arg check above
+        # only inspects top-level values, not list contents.
+        entries = args.get("absences") or args.get("replacements")
+        if not entries:
+            await update.message.reply_text("⚠️ Nothing to report — no entries parsed.")
+            return
+        await _prompt_report_confirmation(update.message, context, intent, args)
+
     elif intent == "get_full_schedule_for_student":
         student_name = args["name"]
         student = get_student_by_name(student_name)  
@@ -237,12 +307,12 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        pending_add_student = _get_pending_add_student(context)
-        if pending_add_student:
-            if pending_add_student.get("stage") == "editing":
+        pending_action = _get_pending_action(context)
+        if pending_action:
+            if pending_action.get("stage") == "editing":
                 intent, args = route_text_with_context(
                     update.message.text,
-                    _pending_add_student_context(pending_add_student),
+                    _pending_add_student_context(pending_action),
                 )
 
                 if intent != "add_student_to_student_roster" or not args:
@@ -253,8 +323,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                     return
 
-                merged_args = {**pending_add_student.get("args", {}), **args}
-                _set_pending_add_student(context, merged_args, stage="awaiting_confirmation")
+                merged_args = {**pending_action.get("args", {}), **args}
+                _set_pending_action(context, "add_student_to_student_roster", merged_args, stage="awaiting_confirmation")
                 await update.message.reply_text(
                     _pending_add_student_summary(merged_args) + "\n\nWhat would you like to do next?",
                     reply_markup=_pending_add_student_keyboard(),
@@ -262,7 +332,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
 
             await update.message.reply_text(
-                "Please use the buttons below to confirm, edit, or cancel this pending action."
+                "Please use the buttons below to confirm or cancel this pending action."
             )
             return
 
@@ -292,8 +362,8 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
     if query is None:
         return
 
-    pending_add_student = _get_pending_add_student(context)
-    if not pending_add_student:
+    pending_action = _get_pending_action(context)
+    if not pending_action:
         await query.answer("This request is no longer pending.", show_alert=True)
         return
 
@@ -301,15 +371,15 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             await query.answer()
             await query.message.edit_reply_markup(reply_markup=None)
-            await _finalize_add_student(query.message, context, pending_add_student["args"])
+            await _finalize_add_student(query.message, context, pending_action["args"])
         except ValueError as e:
             await query.message.reply_text(f"⚠️ {e}")
-            await _clear_pending_add_student(context)
+            await _clear_pending_action(context)
         return
 
     if query.data == ADD_STUDENT_EDIT_CALLBACK:
-        pending_add_student["stage"] = "editing"
-        context.user_data[PENDING_ADD_STUDENT_KEY] = pending_add_student
+        pending_action["stage"] = "editing"
+        context.user_data[PENDING_ACTION_KEY] = pending_action
         await query.answer()
         await query.message.edit_reply_markup(reply_markup=None)
         await query.message.reply_text(
@@ -320,10 +390,28 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     if query.data == ADD_STUDENT_CANCEL_CALLBACK:
-        _clear_pending_add_student(context)
+        _clear_pending_action(context)
         await query.answer()
         await query.message.edit_reply_markup(reply_markup=None)
         await query.message.reply_text("Cancelled.")
+        return
+
+    if query.data == REPORT_CONFIRM_CALLBACK:
+        intent = pending_action.get("intent")
+        if intent not in REPORT_INTENTS:
+            await query.answer("This button doesn't match the pending action.", show_alert=True)
+            return
+        _clear_pending_action(context)
+        await query.answer()
+        await query.message.edit_reply_markup(reply_markup=None)
+        await _finalize_report(query.message, context, intent, pending_action["args"])
+        return
+
+    if query.data == REPORT_CANCEL_CALLBACK:
+        _clear_pending_action(context)
+        await query.answer()
+        await query.message.edit_reply_markup(reply_markup=None)
+        await query.message.reply_text("Cancelled. Nothing was recorded.")
         return
 
     await query.answer("Unknown action.", show_alert=True)

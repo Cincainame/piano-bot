@@ -77,8 +77,6 @@ class Replacement(Base):
 
     term: Mapped[Term] = relationship(back_populates="replacements")
 
-    is_waived: Mapped[bool] = mapped_column(nullable=False, default=False)
-
 class Absence(Base):
     __tablename__ = "absence"
 

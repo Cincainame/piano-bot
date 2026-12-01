@@ -1,6 +1,6 @@
 import calendar
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TypedDict
 
@@ -8,9 +8,9 @@ lessons_per_term = 11
 today = date.today()
 year = today.year
 
-month_str_to_num = {
-    'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
-    'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
+month_num_to_str = {
+    1: 'Jan', 2: 'Feb', 3: 'Mar', 4: 'Apr', 5: 'May', 6: 'Jun',
+    7: 'Jul', 8: 'Aug', 9: 'Sep', 10: 'Oct', 11: 'Nov', 12: 'Dec'
 }
 
 class StudentTerm(TypedDict):
@@ -28,36 +28,9 @@ class StudentData(TypedDict):
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_FILE = PROJECT_ROOT / "data" / "student_data.json"
-STUDENT_FILE = PROJECT_ROOT / "data" / "student_roster.json"
-
-def _load_all():
-    with open(DATA_FILE) as f:
-        return json.load(f)
-
-
-def parse_roster() -> dict[str, str]:
-    with open(STUDENT_FILE) as f:
-        entries = json.load(f)
-
-    return {
-        entry["students"]: f'{entry["day"]} {entry["start"]}-{entry["end"]}'
-        for entry in entries
-    }
-
-
-def load_student(name: str) -> StudentData:
-    data: dict[str, StudentData] = _load_all()
-    if name not in data:
-        raise ValueError(f"Student '{name}' not found in student_data.json")
-    return data[name]
 
 def daytoWeekdayNumber(day: str) -> int:
     return list(calendar.day_name).index(day)
-
-def monthFormatter(monthList: list[str]) -> list[int]:
-    month_abbrs = [m.strip()[:3].title() for m in monthList]
-    return [month_str_to_num[m] for m in month_abbrs]
 
 def dateFormatter(raw_date: str) -> date:
     day_str, month_str = raw_date.strip().split("-")
@@ -66,7 +39,8 @@ def dateFormatter(raw_date: str) -> date:
 def statusPicker(d: date) -> str:
     return "✅" if d < today else "⭐"
 
-def find_matching_dates(day_index: int, month_in_nums: list[int], year: int) -> list[tuple[date, str]]:
+def find_matching_dates(day_index: int, month_in_nums: list[int]) -> list[tuple[date, str]]:
+    year = today.year
     matching_dates = []
     for month in month_in_nums:
         for week in calendar.monthcalendar(year, month):
@@ -76,37 +50,41 @@ def find_matching_dates(day_index: int, month_in_nums: list[int], year: int) -> 
                 matching_dates.append((d, statusPicker(d)))
     return matching_dates
 
-def compute_past_absences(day_time: str, months: list[str], year: int, attended_dates: list[str], replacement_dates: list[str], specified_absent_dates: list[str]) -> list[str]:
-    all_expected = find_matching_dates(daytoWeekdayNumber(day_time.split(" ")[0]), monthFormatter(months), year)
-    today = date.today()
-    known = set(attended_dates) | set(replacement_dates) | set(specified_absent_dates)
-    return [d.strftime("%d-%m") for d, _ in all_expected if d < today and d.strftime("%d-%m") not in known]
-
 def remove_absent_class(matchingDates: list[tuple[date, str]], absentList: list[str]) -> list[tuple[date, str]]:
     for d in absentList:
         date_to_remove = dateFormatter(d)
         matchingDates = [(dd, s) for (dd, s) in matchingDates if dd != date_to_remove]
     return matchingDates
 
-def build_full_schedule(name: str, term: str, year: int, specific_absent_list=None, replace_list=None, special_list=None) -> str:
+def short_time(t: str) -> str:
+    """'09:00:00' -> '9am', '09:30:00' -> '930am', '14:05:00' -> '205pm'"""
+    dt = datetime.strptime(t.strip(), "%H:%M:%S")   # read the text as a time
+    hour = dt.hour % 12 or 12                        # 0 -> 12, 13 -> 1, etc.
+    suffix = "am" if dt.hour < 12 else "pm"
+    if dt.minute == 0:
+        return f"{hour}{suffix}"                     # on the hour: 9am
+    return f"{hour}{dt.minute:02d}{suffix}"          # otherwise: 930am
+
+def short_range(text: str) -> str:
+    start, end = text.split("-")
+    return f"{short_time(start)} - {short_time(end)}"
+
+def build_full_schedule(name: str, start_time: str, end_time: str, term: list[int], absent_list=None, replace_list=None, special_list=None) -> str:
     """
     Main entry point. absent_list / replace_list: lists of 'dd-mm' strings.
     special_list: list of (info_string, slot_index) tuples.
     """
-    absent_list = []
-    specific_absent_list = specific_absent_list or []
+    absent_list = absent_list or []
     replace_list = replace_list or []
     special_list = special_list or []
 
     day_time = "Saturday"
-    day = day_time.strip().split(" ")[0]
 
-    months = [m.strip() for m in term.strip().split(',')]
+    months = term
+    months_str = ", ".join(month_num_to_str[m] for m in months)
 
-    dates = find_matching_dates(daytoWeekdayNumber(day), monthFormatter(months), year)
-    absent_list= compute_past_absences(day_time, months, year, specific_absent_list, replace_list)
-    aggregate_absent_list = specific_absent_list + absent_list
-    dates_after_absent = remove_absent_class(dates, aggregate_absent_list)
+    dates = find_matching_dates(daytoWeekdayNumber(day_time), months)
+    dates_after_absent = remove_absent_class(dates, absent_list)
 
     replacedDates = [(dateFormatter(d), statusPicker(dateFormatter(d))) for d in replace_list]
     replaced_date_values = set(d for d, _ in replacedDates)
@@ -115,7 +93,7 @@ def build_full_schedule(name: str, term: str, year: int, specific_absent_list=No
     for info, idx in special_list:
         all_dates.insert(idx - 1, (info, "✅"))
 
-    lines = [f"{name} Piano Semester ({term})", day_time]
+    lines = [f"{name} Piano Semester ({months_str})", day_time + " " + short_range(f"{start_time}-{end_time}"), ""]
     lessonCount = 0
     for d, status in all_dates:
         if lessonCount < lessons_per_term:
@@ -133,15 +111,15 @@ def build_full_schedule(name: str, term: str, year: int, specific_absent_list=No
         lines.append(f"#{lessonCount} - *pending replacement*")
 
     lines.append("")
-    for absent in aggregate_absent_list:
+    for absent in absent_list:
         lines.append(f"Absent Date - {dateFormatter(absent).strftime('%d %B')} 🔴")
     lines.append("")
 
     if replacement:
-        lines.append(f"Good morning! For {name}'s {term} semester, we still have *{replacement}* "
+        lines.append(f"Good morning! For {name}'s ({months_str}) semester, we still have *{replacement}* "
                       f"replacement class to arrange. Let me know when you're free, and we'll find a time that works. 😁")
     else:
-        lines.append(f"Good morning! This is {name}'s {term} semester schedule. "
+        lines.append(f"Good morning! This is {name}'s ({months_str}) semester schedule. "
                       f"Do let me know if you have any questions. 😁")
 
     return "\n".join(lines)

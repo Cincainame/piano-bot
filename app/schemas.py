@@ -79,13 +79,12 @@ class StudentResponse(StudentBase):
         from_attributes = True
 
 class ReplacementBase(BaseModel):
-    term_id: int
+    term_id: Optional[int] = None
     replacement_date: date
 
 
 class ReplacementCreate(ReplacementBase):
-    pass
-    is_waived: bool = False
+    student_id: int
 
 
 class ReplacementResponse(ReplacementBase):

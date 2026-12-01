@@ -1,10 +1,10 @@
 from google import genai
 from google.genai import types, errors
+from app.services.students import get_all_students
 from config import GEMINI_API_KEY
 from datetime import datetime
 
 from prompt import SYSTEM_INSTRUCTION
-from schedule_logic import parse_roster
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -29,10 +29,9 @@ def _build_tools() -> types.Tool:
     its purpose is to add a NEW student, so it must not be locked to names
     that already exist.
     """
-    try:
-        names = list(parse_roster().keys())
-    except Exception:
-        names = []
+    all_students = get_all_students()
+    
+    names = [student.name for student in all_students]
 
     # An empty enum would be rejected by the API; fall back to a plain string.
     name_schema = (
@@ -44,6 +43,12 @@ def _build_tools() -> types.Tool:
         type="OBJECT",
         properties={"name": name_schema, "absent_date": str_schema},
         required=["name", "absent_date"],
+    )
+    
+    replace_item = types.Schema(
+        type="OBJECT",
+        properties={"name": name_schema, "replacement_date": str_schema},
+        required=["name", "replacement_date"],
     )
 
     return types.Tool(function_declarations=[
@@ -94,6 +99,15 @@ def _build_tools() -> types.Tool:
                 type="OBJECT",
                 properties={"absences": types.Schema(type="ARRAY", items=absence_item)},
                 required=["absences"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="report_replacement",
+            description="Report that one or more students class is replaced on a date (dd-mm-yyyy format), and rebuild their schedule around it. Resolve relative dates like 'today' or 'tomorrow' using the date given in the system instruction.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"replacements": types.Schema(type="ARRAY", items=replace_item)},
+                required=["replacements"],
             ),
         ),
     ])

@@ -41,8 +41,8 @@ def add_term_if_needed(student_id: int):
         raise AppError(status_code=400, detail="Cannot add term for this student yet. Last term month is greater than or equal to current month.")
 
 
-def get_latest_term_id(student_id: int) -> int | None:
-    query = supabase.table("term").select("id")
+def get_latest_term(student_id: int) -> dict | None:
+    query = supabase.table("term").select("*")
 
     if student_id is not None:
         query = query.eq("student_id", student_id)
@@ -55,10 +55,9 @@ def get_latest_term_id(student_id: int) -> int | None:
         .execute()
     )
 
-    if not result.data:      # table is empty
-        new_term = add_term_if_needed(student_id)
-        return new_term["id"]
-    return result.data[0]["id"]
+    if not result.data:      # no term yet for this student
+        return add_term_if_needed(student_id)
+    return result.data[0]
 
 
 def find_term_id_by_month(

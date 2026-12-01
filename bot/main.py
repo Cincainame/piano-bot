@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import requests
+
 # bot/main.py mixes package imports (from app...) with bare imports
 # (roster_logic, config, gemini_helpers...). For `from app...` to resolve, the
 # project root must be on sys.path; for the bare imports, bot/ must be. Python
@@ -20,14 +22,14 @@ from datetime import date
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 from app.exceptions import AppError
-from app.services.term import get_latest_term_id
+from app.services.term import get_latest_term
 from app.services.students import get_student_by_name
-from app.services.attendance import get_student_attendance
+from app.services.attendance import get_absent_dates, get_replacement_dates
 from app.services import attendance as attendance_services
-from app.schemas import AbsenceCreate
+from app.schemas import AbsenceCreate, ReplacementCreate
 import roster_logic
-import schedule_logic
-from schedule_logic import build_full_schedule, load_student
+import urllib.parse
+from schedule_logic import build_full_schedule
 from gemini_helpers import route_text, route_text_with_context, route_audio
 from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
 
@@ -41,9 +43,22 @@ ADD_STUDENT_CANCEL_CALLBACK = "add_student_cancel"
 
 YEAR = date.today().year
 
+
+def shorten_isgd(url: str) -> str:
+    r = requests.get(
+        "https://is.gd/create.php",
+        params={"format": "json", "url": url},
+        timeout=10,
+    )
+    data = r.json()
+    if "shorturl" not in data:
+        raise RuntimeError(data.get("errormessage", "Shortening failed"))
+    
+    return data["shorturl"]
+
 def build_wa_link(parent_number: str, message: str) -> str:
-    import urllib.parse
-    return f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}"
+    shortened_message = shorten_isgd(f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}")
+    return shortened_message
 
 
 def _get_pending_add_student(context: ContextTypes.DEFAULT_TYPE):
@@ -112,11 +127,11 @@ async def _finalize_add_student(message, context: ContextTypes.DEFAULT_TYPE, arg
     await message.reply_text(f"Updated roster:\n{roster_logic.timetable_to_text()}")
 
 async def send_draft(update: Update, student_name: str, schedule_text: str):
-    student = load_student(student_name)  # raises ValueError if not found
-    wa_link = build_wa_link(student["parent_number"], schedule_text)
+    student = get_student_by_name(student_name)  # raises ValueError if not found
+    wa_link = build_wa_link(student.phone_no, schedule_text)
     await update.message.reply_text(f"{schedule_text}\n\n👉 Tap to open & send: {wa_link}")
 
-def _to_absence_date(raw: str) -> date:
+def _to_yyyymmdd_date(raw: str) -> date:
     """Gemini's report_absence tool returns dd-mm (e.g. '04-07'); the API's
     AbsenceBase needs a full date. Assume the current year — same convention
     as get_schedule_for_term ('If no year given, assume current year')."""
@@ -153,7 +168,7 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
                 
                 record = AbsenceCreate(
                     student_id=student.id,
-                    absent_date=_to_absence_date(absent_date),
+                    absent_date=_to_yyyymmdd_date(absent_date),
                 )
                 created = attendance_services.create_absence(record)
                 await update.message.reply_text(
@@ -167,13 +182,47 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
                 await update.message.reply_text(
                     f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
                 )
+    elif intent == "report_replacement":
+        await update.message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
+        for replacement in args["replacements"]:
+            student_name = replacement["name"]
+            replacement_date = replacement["replacement_date"]
+            try:
+                student = get_student_by_name(student_name)  
+                
+                record = ReplacementCreate(
+                    student_id=student.id,
+                    replacement_date=_to_yyyymmdd_date(replacement_date),
+                )
+                created = attendance_services.create_replacement(record)
+                await update.message.reply_text(
+                    f"✅ Recorded {student_name} replacement on {replacement_date} "
+                    f"(term {created.get('term_id', '?')})."
+                )
+            except AppError as e:
+                # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
+                await update.message.reply_text(f"⚠️ {student_name}: {e.detail}")
+            except ValueError:
+                await update.message.reply_text(
+                    f"⚠️ {student_name}: couldn't read date '{replacement_date}' — expected dd-mm (e.g. 04-07)."
+                )
+        
     elif intent == "get_full_schedule_for_student":
         student_name = args["name"]
-        student_id = get_student_by_name(student_name).id
-        latest_term = get_latest_term_id(student_id)
-        absent_dates = get_student_attendance(student_id, latest_term)
+        student = get_student_by_name(student_name)  
+        student_id = student.id
+        student_start_time = student.start_time
+        student_end_time = student.end_time
         
-        text = build_full_schedule(name=student_name, term=latest_term, year=YEAR, specific_absent_list=absent_dates)
+        latest_term_dict = get_latest_term(student_id)
+        
+        latest_term_id = latest_term_dict["id"]
+        latest_term = latest_term_dict["term"]
+        
+        absent_dates = get_absent_dates(student_id, latest_term_id)
+        replacement_dates = get_replacement_dates(student_id, latest_term_id)
+        
+        text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates)
         
         await send_draft(update, args["name"], text)
     elif intent is None:

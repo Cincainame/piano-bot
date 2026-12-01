@@ -1,9 +1,9 @@
 from datetime import date
 
 from app.exceptions import AppError
-from app.schemas import AbsenceCreate
+from app.schemas import AbsenceCreate, ReplacementCreate
 from app.services.supabase_client import supabase
-from app.services.term import get_latest_term_id
+from app.services.term import get_latest_term
 
 
 def _to_ddmm(raw) -> str:
@@ -46,13 +46,26 @@ def get_absent_dates(student_id: int, term_id: int):
     
     return absent_dates
 
-def get_student_attendance(student_id: int, term_id: int):
-    return get_absent_dates(student_id, term_id)
+def create_replacement(record: ReplacementCreate):
+    if record.term_id is None or record.term_id == 0:
+        # If term_id is not provided, fetch the latest term_id for the student
+        latest_term_id = get_latest_term(record.student_id)["id"]
+        if latest_term_id is None:
+            raise AppError(status_code=400, detail="No term found for the student")
+        record.term_id = latest_term_id
+
+    if check_existing_replacement(record.student_id, record.term_id, record.replacement_date):
+        raise AppError(status_code=400, detail="Replacement record already exists for this student, term, and date.")
+
+    data = supabase.table("replacement").insert(record.model_dump(mode="json")).execute().data
+    if not data:
+        raise AppError(status_code=400, detail="Insert failed")
+    return data[0]
 
 def create_absence(record: AbsenceCreate):
     if record.term_id is None or record.term_id == 0:
         # If term_id is not provided, fetch the latest term_id for the student
-        latest_term_id = get_latest_term_id(record.student_id)
+        latest_term_id = get_latest_term(record.student_id)["id"]
         if latest_term_id is None:
             raise AppError(status_code=400, detail="No term found for the student")
         record.term_id = latest_term_id
@@ -64,6 +77,18 @@ def create_absence(record: AbsenceCreate):
     if not data:
         raise AppError(status_code=400, detail="Insert failed")
     return data[0]
+
+def check_existing_replacement(student_id: int, term_id: int, replacement_date: date) -> bool:
+    data = (
+        supabase.table("replacement")
+        .select("id")
+        .eq("student_id", student_id)
+        .eq("term_id", term_id)
+        .eq("replacement_date", replacement_date)
+        .execute()
+        .data
+    )
+    return len(data) > 0
 
 def check_existing_absence(student_id: int, term_id: int, absent_date: date) -> bool:
     data = (

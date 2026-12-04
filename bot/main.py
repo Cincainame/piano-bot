@@ -47,20 +47,20 @@ REPORT_INTENTS = ("report_teacher_absence", "report_absence", "report_replacemen
 YEAR = date.today().year
 
 
-def shorten_isgd(url: str) -> str:
+def shorten_tinyurl(url: str) -> str:
     r = requests.get(
-        "https://is.gd/create.php",
-        params={"format": "json", "url": url},
+        "https://tinyurl.com/api-create.php",
+        params={"url": url},
         timeout=10,
     )
-    data = r.json()
-    if "shorturl" not in data:
-        raise RuntimeError(data.get("errormessage", "Shortening failed"))
-    
-    return data["shorturl"]
+    r.raise_for_status()
+    shortened = r.text.strip()
+    if not shortened.startswith("https://tinyurl.com/"):
+        raise RuntimeError(f"Shortening failed: {shortened}")
+    return shortened
 
 def build_wa_link(parent_number: str, message: str) -> str:
-    shortened_message = shorten_isgd(f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}")
+    shortened_message = shorten_tinyurl(f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}")
     return shortened_message
 
 

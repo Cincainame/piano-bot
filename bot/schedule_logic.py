@@ -6,7 +6,6 @@ from typing import TypedDict
 
 lessons_per_term = 11
 today = date.today()
-year = today.year
 
 month_num_to_str = {
     1: 'Jan', 2: 'Feb', 3: 'Mar', 4: 'Apr', 5: 'May', 6: 'Jun',
@@ -33,8 +32,8 @@ def daytoWeekdayNumber(day: str) -> int:
     return list(calendar.day_name).index(day)
 
 def dateFormatter(raw_date: str) -> date:
-    day_str, month_str = raw_date.strip().split("-")
-    return date(year, int(month_str), int(day_str))
+    year, month_str, day_str = raw_date.strip().split("-")
+    return date(int(year), int(month_str), int(day_str))
 
 def statusPicker(d: date) -> str:
     return "✅" if d < today else "⭐"
@@ -54,6 +53,7 @@ def find_matching_dates(day_index: int, month_in_nums: list[str]) -> list[tuple[
 
 def remove_absent_class(matchingDates: list[tuple[date, str]], absentList: list[str]) -> list[tuple[date, str]]:
     for d in absentList:
+        print(f"Removing absent date: {d}")
         date_to_remove = dateFormatter(d)
         matchingDates = [(dd, s) for (dd, s) in matchingDates if dd != date_to_remove]
     return matchingDates

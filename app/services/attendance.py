@@ -25,7 +25,7 @@ def get_replacement_dates(student_id: int, term_id: int):
     )
     
     for record in data:
-        replacement_dates.append(_to_ddmm(record["replacement_date"]))
+        replacement_dates.append(record["replacement_date"])
     
     return replacement_dates
 
@@ -42,7 +42,7 @@ def get_absent_dates(student_id: int, term_id: int):
     )
     
     for record in data:
-        absent_dates.append(_to_ddmm(record["absent_date"]))
+        absent_dates.append(record["absent_date"])
     
     return absent_dates
 

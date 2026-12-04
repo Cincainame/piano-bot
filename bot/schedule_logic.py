@@ -39,14 +39,16 @@ def dateFormatter(raw_date: str) -> date:
 def statusPicker(d: date) -> str:
     return "✅" if d < today else "⭐"
 
-def find_matching_dates(day_index: int, month_in_nums: list[int]) -> list[tuple[date, str]]:
-    year = today.year
+def find_matching_dates(day_index: int, month_in_nums: list[str]) -> list[tuple[date, str]]:
     matching_dates = []
     for month in month_in_nums:
-        for week in calendar.monthcalendar(year, month):
+        # Extract the month number from the string (e.g., "1 2023" -> 1)
+        month_num = int(month.split()[0])
+        year_num = int(month.split()[1])
+        for week in calendar.monthcalendar(year_num, month_num):
             day = week[day_index]
             if day != 0:
-                d = date(year, month, day)
+                d = date(year_num, month_num, day)
                 matching_dates.append((d, statusPicker(d)))
     return matching_dates
 
@@ -69,7 +71,20 @@ def short_range(text: str) -> str:
     start, end = text.split("-")
     return f"{short_time(start)} - {short_time(end)}"
 
-def build_full_schedule(name: str, start_time: str, end_time: str, term: list[int], absent_list=None, replace_list=None, special_list=None) -> str:
+def determine_year_for_term(term: list[int], term_year: int = None) -> list[str]:
+    """Determine the year for a given term based on the current date."""
+    temp_month = 0
+    year = term_year
+    result_month = []
+    for month in term:
+        if month < temp_month:
+            year = term_year + 1
+        result_month.append(f"{str(month)} {str(year)}")
+        temp_month = month
+        
+    return result_month
+
+def build_full_schedule(name: str, start_time: str, end_time: str, term: list[int], absent_list=None, replace_list=None, special_list=None, term_year: int = None) -> str:
     """
     Main entry point. absent_list / replace_list: lists of 'dd-mm' strings.
     special_list: list of (info_string, slot_index) tuples.
@@ -80,8 +95,8 @@ def build_full_schedule(name: str, start_time: str, end_time: str, term: list[in
 
     day_time = "Saturday"
 
-    months = term
-    months_str = ", ".join(month_num_to_str[m] for m in months)
+    months = determine_year_for_term(term, term_year)
+    months_str = ", ".join(month_num_to_str[m] for m in term)
 
     dates = find_matching_dates(daytoWeekdayNumber(day_time), months)
     dates_after_absent = remove_absent_class(dates, absent_list)

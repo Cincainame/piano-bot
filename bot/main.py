@@ -253,7 +253,7 @@ def _to_yyyymmdd_date(raw: str) -> date:
         return date(date.today().year, int(month), int(day))
 
 async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, args):
-    await update.message.reply_text(f"Intent: {intent}, args: {args}")
+    # await update.message.reply_text(f"Intent: {intent}, args: {args}")
 
     args = args or {}  # route returns (None, None) when nothing matched — keeps the None-intent branch below reachable
     reply_text = ""
@@ -288,11 +288,12 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         
         latest_term_id = latest_term_dict["id"]
         latest_term = latest_term_dict["term"]
+        term_year = latest_term_dict["year"]
         
         absent_dates = get_absent_dates(student_id, latest_term_id)
         replacement_dates = get_replacement_dates(student_id, latest_term_id)
         
-        text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates)
+        text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates, term_year=term_year)
         
         await send_draft(update, args["name"], text)
     elif intent is None:

@@ -1,7 +1,11 @@
+import os
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
 import requests
+
+from short_notice import generate_short_notice_text
 
 # bot/main.py mixes package imports (from app...) with bare imports
 # (roster_logic, config, gemini_helpers...). For `from app...` to resolve, the
@@ -32,6 +36,9 @@ import urllib.parse
 from schedule_logic import build_full_schedule
 from gemini_helpers import route_text, route_text_with_context, route_audio
 from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
+from short_io_api_client import AuthenticatedClient
+from short_io_api_client.api.link_management import post_links
+from short_io_api_client.models import PostLinksBody
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -42,25 +49,30 @@ ADD_STUDENT_EDIT_CALLBACK = "add_student_edit"
 ADD_STUDENT_CANCEL_CALLBACK = "add_student_cancel"
 REPORT_CONFIRM_CALLBACK = "report_confirm"
 REPORT_CANCEL_CALLBACK = "report_cancel"
-REPORT_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement")
+CONFIRMATION_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement", "teacher_absence_short_notice", "get_all_student_schedules")
 
 YEAR = date.today().year
+load_dotenv(override=True)
 
+client = AuthenticatedClient(
+    base_url="https://api.short.io",
+    token=os.environ.get("SHORT_IO_API_KEY"),
+    prefix="",
+)
 
-def shorten_tinyurl(url: str) -> str:
-    r = requests.get(
-        "https://tinyurl.com/api-create.php",
-        params={"url": url},
-        timeout=10,
+def shorten_shortiourl(url: str) -> str:
+    result = post_links.sync(
+        client=client,
+        body=PostLinksBody(
+            original_url=url,
+            domain="arapiano.s.gy"
+        ),
     )
-    r.raise_for_status()
-    shortened = r.text.strip()
-    if not shortened.startswith("https://tinyurl.com/"):
-        raise RuntimeError(f"Shortening failed: {shortened}")
-    return shortened
+    return result.additional_properties.get("shortURL", url)  # fallback to original if API fails
+
 
 def build_wa_link(parent_number: str, message: str) -> str:
-    shortened_message = shorten_tinyurl(f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}")
+    shortened_message = shorten_shortiourl(f"https://wa.me/{parent_number}?text={urllib.parse.quote(message)}")
     return shortened_message
 
 
@@ -127,14 +139,23 @@ def _report_confirmation_keyboard() -> InlineKeyboardMarkup:
         ]
     ])
 
-
 def _pending_report_summary(intent: str, args: dict) -> str:
     if intent == "report_teacher_absence":
         # One entry marks EVERY student absent on that date — compact summary, no name list
         n = len(get_all_students())
         lines = [f"• All {n} students absent on {a['absent_date']}" for a in args["absences"]]
+    elif intent == "teacher_absence_short_notice":
+        absent_dates = ", ".join([a for a in args["absences"]])
+
+        lines = [f"• Writing notice for teacher absent on {absent_dates}",
+                f"• Next class on {args['next_class_date']}",
+                f"• Reason: {args.get('absent_reason', 'No reason provided')}"
+                ]
     elif intent == "report_absence":
         lines = [f"• {a['name']} absent on {a['absent_date']}" for a in args["absences"]]
+    elif intent == "get_all_student_schedules":
+        n = len(get_all_students())
+        return f"You sure you want to send schedules to all {n} students?"
     else:  # report_replacement
         lines = [f"• {a['name']} replacement on {a['replacement_date']}" for a in args["replacements"]]
     return "You sure this correct ah:\n" + "\n".join(lines)
@@ -200,6 +221,23 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
                 await message.reply_text(
                     f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
                 )
+    elif intent == "get_all_student_schedules":
+        students = get_all_students()
+        await message.reply_text(f"Generating all student schedules for {len(students)} students...")
+        for student in students:
+            text = generate_student_schedule(student.name)
+            await send_draft(message, student.name, text)
+        await message.reply_text("All done! 🥳")
+    elif intent == "teacher_absence_short_notice":
+        await message.reply_text(f"Processing teacher short notice absence report...")
+        students = get_all_students()
+        absent_reason = args.get("absent_reason", "")
+        text = generate_short_notice_text(args["absences"], args["next_class_date"], absent_reason)
+        full_reply_text = ""
+        for student in students:
+            link = build_wa_link(student.phone_no, text)
+            full_reply_text += f"To {student.name}: {link}\n"
+        await message.reply_text(full_reply_text)
     elif intent == "report_replacement":
         await message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
         for replacement in args["replacements"]:
@@ -236,10 +274,10 @@ async def _finalize_add_student(message, context: ContextTypes.DEFAULT_TYPE, arg
     await message.reply_text(f"Added {args['name']} to the roster.")
     await message.reply_text(f"Updated roster:\n{roster_logic.timetable_to_text()}")
 
-async def send_draft(update: Update, student_name: str, schedule_text: str):
+async def send_draft(message, student_name: str, schedule_text: str):
     student = get_student_by_name(student_name)  # raises ValueError if not found
     wa_link = build_wa_link(student.phone_no, schedule_text)
-    await update.message.reply_text(f"{schedule_text}\n\n👉 Tap to open & send: {wa_link}")
+    await message.reply_text(f"{schedule_text}\n\n👉 Tap to open & send: {wa_link}")
 
 def _to_yyyymmdd_date(raw: str) -> date:
     """Gemini's report_absence tool returns dd-mm (e.g. '04-07'); the API's
@@ -251,6 +289,26 @@ def _to_yyyymmdd_date(raw: str) -> date:
     elif len(raw.split("-")) == 2:
         day, month = raw.strip().split("-")
         return date(date.today().year, int(month), int(day))
+
+def generate_student_schedule(studentName: str) -> str:
+    student_name = studentName.strip()
+    student = get_student_by_name(student_name)  
+    student_id = student.id
+    student_start_time = student.start_time
+    student_end_time = student.end_time
+    
+    latest_term_dict = get_latest_term(student_id)
+    
+    latest_term_id = latest_term_dict["id"]
+    latest_term = latest_term_dict["term"]
+    term_year = latest_term_dict["year"]
+    
+    absent_dates = get_absent_dates(student_id, latest_term_id)
+    replacement_dates = get_replacement_dates(student_id, latest_term_id)
+    
+    text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates, term_year=term_year)
+    
+    return text
 
 async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, args):
     # await update.message.reply_text(f"Intent: {intent}, args: {args}")
@@ -268,34 +326,12 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         await update.message.reply_text(f"Current student roster:\n{roster}")
     elif intent == "add_student_to_student_roster":
         await _prompt_add_student_confirmation(update.message, context, args)
-    elif intent in REPORT_INTENTS:
-        # Guard against an empty list — the per-key missing-arg check above
-        # only inspects top-level values, not list contents.
-        entries = args.get("absences") or args.get("replacements")
-        if not entries:
-            await update.message.reply_text("⚠️ Nothing to report — no entries parsed.")
-            return
+    elif intent in CONFIRMATION_INTENTS:
         await _prompt_report_confirmation(update.message, context, intent, args)
 
     elif intent == "get_full_schedule_for_student":
-        student_name = args["name"]
-        student = get_student_by_name(student_name)  
-        student_id = student.id
-        student_start_time = student.start_time
-        student_end_time = student.end_time
-        
-        latest_term_dict = get_latest_term(student_id)
-        
-        latest_term_id = latest_term_dict["id"]
-        latest_term = latest_term_dict["term"]
-        term_year = latest_term_dict["year"]
-        
-        absent_dates = get_absent_dates(student_id, latest_term_id)
-        replacement_dates = get_replacement_dates(student_id, latest_term_id)
-        
-        text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates, term_year=term_year)
-        
-        await send_draft(update, args["name"], text)
+        text = generate_student_schedule(args["name"])
+        await send_draft(update.message, args["name"], text)
     elif intent is None:
         await update.message.reply_text(
             "Sorry, I didn't catch a clear request. Try:\n"
@@ -399,7 +435,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
     if query.data == REPORT_CONFIRM_CALLBACK:
         intent = pending_action.get("intent")
-        if intent not in REPORT_INTENTS:
+        if intent not in CONFIRMATION_INTENTS:
             await query.answer("This button doesn't match the pending action.", show_alert=True)
             return
         _clear_pending_action(context)

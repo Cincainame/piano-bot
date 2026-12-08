@@ -39,11 +39,6 @@ def _build_tools() -> types.Tool:
     )
     str_schema = types.Schema(type="STRING")
 
-    teacher_abasence_item = types.Schema(
-        type="OBJECT",
-        properties={"absent_date": str_schema},
-        required=["absent_date"],
-    )
     absence_item = types.Schema(
         type="OBJECT",
         properties={"name": name_schema, "absent_date": str_schema},
@@ -60,6 +55,11 @@ def _build_tools() -> types.Tool:
         types.FunctionDeclaration(
             name="get_student_roster",
             description="Get the current student roster or timetable schedule.",
+            parameters=types.Schema(type="OBJECT", properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="get_all_student_schedules",
+            description="Get all the current student schedules. Use when asked to show/send/provide all schedules.",
             parameters=types.Schema(type="OBJECT", properties={}),
         ),
         types.FunctionDeclaration(
@@ -102,8 +102,19 @@ def _build_tools() -> types.Tool:
             description="Report that a teacher (refer to myself) will be absent on a date (dd-mm-yyyy format), and rebuild their schedule around it. Resolve relative dates like 'today' or 'tomorrow' using the date given in the system instruction.",
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"absences": types.Schema(type="ARRAY", items=teacher_abasence_item)},
+                properties={"absences": types.Schema(type="ARRAY", items=str_schema)},
                 required=["absences"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="teacher_absence_short_notice",
+            description="Notify about the teacher's (refer to myself) short notice absence. The teacher will be absent on a date (dd-mm-yyyy format) and will also notify when the next class will be at (dd-mm-yyyy format). Resolve relative dates like 'today' or 'tomorrow' using the date given in the system instruction. This is for short notice absences",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"absences": types.Schema(type="ARRAY", items=str_schema),
+                            "next_class_date": types.Schema(type="STRING"),
+                            "absent_reason": types.Schema(type="STRING")},
+                required=["absences", "next_class_date"],
             ),
         ),
         types.FunctionDeclaration(

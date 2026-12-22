@@ -1,0 +1,7 @@
+CHECKLIST
+- generate teacher short notice, next class should be based on students' next class from generated scehdule
+- create waived logic 
+    - waived Dec for example, doesnt mean generate without Dec dates, just append one more month instead 
+    - e.g. waive Dec, generate schedule for (Nov until Feb) instead 
+    - then add waived {month} in the generated schedule 
+- complete CRUD for replacements and absence 

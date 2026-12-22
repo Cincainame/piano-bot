@@ -3,7 +3,7 @@ from datetime import date
 from app.exceptions import AppError
 from app.schemas import AbsenceCreate, ReplacementCreate
 from app.services.supabase_client import supabase
-from app.services.term import get_latest_term
+from app.services.term import get_or_create_term_for_date
 
 
 def _to_ddmm(raw) -> str:
@@ -48,14 +48,11 @@ def get_absent_dates(student_id: int, term_id: int):
 
 def create_replacement(record: ReplacementCreate):
     if record.term_id is None or record.term_id == 0:
-        # If term_id is not provided, fetch the latest term_id for the student
-        latest_term_id = get_latest_term(record.student_id)["id"]
-        if latest_term_id is None:
-            raise AppError(status_code=400, detail="No term found for the student")
-        record.term_id = latest_term_id
+        # If term_id is not provided, use the term covering the date
+        record.term_id = get_or_create_term_for_date(record.student_id, record.replacement_date)["id"]
 
-    if check_existing_replacement(record.student_id, record.term_id, record.replacement_date):
-        raise AppError(status_code=400, detail="Replacement record already exists for this student, term, and date.")
+    if check_existing_replacement(record.student_id, record.replacement_date):
+        raise AppError(status_code=400, detail="Replacement record already exists for this student and date.")
 
     data = supabase.table("replacement").insert(record.model_dump(mode="json")).execute().data
     if not data:
@@ -64,11 +61,8 @@ def create_replacement(record: ReplacementCreate):
 
 def create_absence(record: AbsenceCreate):
     if record.term_id is None or record.term_id == 0:
-        # If term_id is not provided, fetch the latest term_id for the student
-        latest_term_id = get_latest_term(record.student_id)["id"]
-        if latest_term_id is None:
-            raise AppError(status_code=400, detail="No term found for the student")
-        record.term_id = latest_term_id
+        # If term_id is not provided, use the term covering the date
+        record.term_id = get_or_create_term_for_date(record.student_id, record.absent_date)["id"]
 
     if check_existing_absence(record.student_id, record.term_id, record.absent_date):
         raise AppError(status_code=400, detail="Absence record already exists for this student, term, and date.")
@@ -78,12 +72,13 @@ def create_absence(record: AbsenceCreate):
         raise AppError(status_code=400, detail="Insert failed")
     return data[0]
 
-def check_existing_replacement(student_id: int, term_id: int, replacement_date: date) -> bool:
+def check_existing_replacement(student_id: int, replacement_date: date) -> bool:
+    # Not limited to one term: a replacement may be filed under the previous
+    # term, and repeating it must not add it to the current one as well.
     data = (
         supabase.table("replacement")
         .select("id")
         .eq("student_id", student_id)
-        .eq("term_id", term_id)
         .eq("replacement_date", replacement_date)
         .execute()
         .data

@@ -26,14 +26,19 @@ from datetime import date
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 from app.exceptions import AppError
-from app.services.term import get_latest_term
+from app.services.term import (
+    get_current_term,
+    get_or_create_term_for_date,
+    get_previous_term,
+    preview_term_for_date,
+)
 from app.services.students import get_all_students, get_student_by_name
 from app.services.attendance import get_absent_dates, get_replacement_dates
 from app.services import attendance as attendance_services
 from app.schemas import AbsenceCreate, ReplacementCreate
 import roster_logic
 import urllib.parse
-from schedule_logic import build_full_schedule, find_pending_replacements
+from schedule_logic import build_full_schedule, find_pending_replacements, month_num_to_str
 from gemini_helpers import route_text, route_text_with_context, route_audio
 from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
 from short_io_api_client import AuthenticatedClient
@@ -139,6 +144,28 @@ def _report_confirmation_keyboard() -> InlineKeyboardMarkup:
         ]
     ])
 
+def _replacement_summary_lines(replacements: list[dict]) -> list[str]:
+    """One line per replacement, showing the term it will count towards."""
+    lines = []
+    planned = {}  # term id -> replacements already listed above for that term
+    for r in replacements:
+        line = f"• {r['name']} replacement on {r['replacement_date']}"
+        try:
+            student = get_student_by_name(r["name"])
+            day = _to_yyyymmdd_date(r["replacement_date"])
+            term = _previous_term_with_pending(student, day, planned)
+            if term:
+                planned[term["id"]] = planned.get(term["id"], 0) + 1
+            else:
+                term = preview_term_for_date(student.id, day, allow_upcoming=True)
+            lines.append(f"{line} (for {_term_label(term)} term)")
+        except AppError as e:
+            lines.append(f"{line} ⚠️ {e.detail}")
+        except ValueError:
+            lines.append(f"{line} ⚠️ couldn't read this date")
+    return lines
+
+
 def _pending_report_summary(intent: str, args: dict) -> str:
     if intent == "report_teacher_absence":
         # One entry marks EVERY student absent on that date — compact summary, no name list
@@ -157,7 +184,7 @@ def _pending_report_summary(intent: str, args: dict) -> str:
         n = len(get_all_students())
         return f"You sure you want to send schedules to all {n} students?"
     else:  # report_replacement
-        lines = [f"• {a['name']} replacement on {a['replacement_date']}" for a in args["replacements"]]
+        lines = _replacement_summary_lines(args["replacements"])
     return "You sure this correct ah:\n" + "\n".join(lines)
 
 
@@ -234,8 +261,10 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
         text = generate_short_notice_text(args["absences"], args["next_class_date"], absent_reason)
         full_reply_text = ""
         for student in students:
-            link = build_wa_link(student.phone_no, text)
-            full_reply_text += f"To {student.name}: {link}\n"
+            student_schedule = generate_student_schedule(student.name)  # rebuild schedule for each student
+            short_notice_link = build_wa_link(student.phone_no, text)
+            student_schedule_link = build_wa_link(student.phone_no, student_schedule)
+            full_reply_text += f"To {student.name}:\n   - Schedule: {student_schedule_link}\n   - Notice: {short_notice_link}\n"
         await message.reply_text(full_reply_text)
     elif intent == "report_replacement":
         await message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
@@ -245,9 +274,15 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
             try:
                 student = get_student_by_name(student_name)
 
+                day = _to_yyyymmdd_date(replacement_date)
+                # Replacements can be taken early, before the term they count towards starts
+                term = _previous_term_with_pending(student, day) or get_or_create_term_for_date(
+                    student.id, day, allow_upcoming=True
+                )
                 record = ReplacementCreate(
                     student_id=student.id,
-                    replacement_date=_to_yyyymmdd_date(replacement_date),
+                    term_id=term["id"],
+                    replacement_date=day,
                 )
                 created = attendance_services.create_replacement(record)
                 await message.reply_text(
@@ -290,47 +325,46 @@ def _to_yyyymmdd_date(raw: str) -> date:
         return date(date.today().year, int(month), int(day))
     raise ValueError(f"Invalid date format: {raw}")
 
-def generate_student_schedule(studentName: str) -> str:
-    student_name = studentName.strip()
-    student = get_student_by_name(student_name)  
-    student_id = student.id
-    student_start_time = student.start_time
-    student_end_time = student.end_time
-    
-    latest_term_dict = get_latest_term(student_id)
-    
-    latest_term_id = latest_term_dict["id"]
-    latest_term = latest_term_dict["term"]
-    term_year = latest_term_dict["year"]
-    
-    absent_dates = get_absent_dates(student_id, latest_term_id)
-    replacement_dates = get_replacement_dates(student_id, latest_term_id)
-    
-    text = build_full_schedule(
-        name=student_name,
-        start_time=student_start_time,
-        end_time=student_end_time,
-        term=latest_term,
-        absent_list=absent_dates,
-        replace_list=replacement_dates,
-        term_year=term_year,
+def _term_label(term: dict) -> str:
+    return ", ".join(month_num_to_str[m] for m in term["term"])
+
+def _build_term_schedule(student, term: dict) -> str:
+    return build_full_schedule(
+        name=student.name,
+        start_time=student.start_time,
+        end_time=student.end_time,
+        term=term["term"],
+        absent_list=get_absent_dates(student.id, term["id"]),
+        replace_list=get_replacement_dates(student.id, term["id"]),
+        term_year=term["year"],
         day_of_week=student.day_of_week,
     )
-    
-    return text
+
+def _count_pending(student, term: dict) -> int:
+    return find_pending_replacements(_build_term_schedule(student, term))[1]
+
+def _previous_term_with_pending(student, day: date, planned: dict | None = None) -> dict | None:
+    """The term before the one covering `day`, if it still has a class to
+    replace. `planned` counts unsaved replacements already meant for a term."""
+    previous = get_previous_term(student.id, preview_term_for_date(student.id, day, allow_upcoming=True))
+    if previous and _count_pending(student, previous) > (planned or {}).get(previous["id"], 0):
+        return previous
+    return None
+
+def generate_student_schedule(studentName: str) -> str:
+    student = get_student_by_name(studentName.strip())
+    return _build_term_schedule(student, get_current_term(student.id))
 
 def generate_pending_student_replacement_classes() -> list[str]:
-    students = get_all_students()
     pending_replacement_info = []
-    for student in students:
-        text = generate_student_schedule(student.name)
-        student_name, pending_replacements = find_pending_replacements(text)
-
-        if pending_replacements > 0:
-            label = "class" if pending_replacements == 1 else "classes"
-            pending_replacement_info.append(
-                f"{student_name}: {pending_replacements} pending replacement {label}"
-            )
+    for student in get_all_students():
+        current = get_current_term(student.id)
+        for term in (get_previous_term(student.id, current), current):
+            pending = _count_pending(student, term) if term else 0
+            if pending > 0:
+                pending_replacement_info.append(
+                    f"{student.name} ({_term_label(term)}): {pending} pending"
+                )
 
     return pending_replacement_info
 
@@ -379,7 +413,8 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
             await update.message.reply_text("Finding which students have pending replacement classes to do...")
             pending_replacements = generate_pending_student_replacement_classes()
             if pending_replacements:
-                await update.message.reply_text("\n".join(pending_replacements))
+                reply_text = "PENDING REPLACEMENT CLASSES:\n" + "=" * 30 + "\n" + "\n".join(pending_replacements)
+                await update.message.reply_text(reply_text)
             else:
                 await update.message.reply_text("No students have pending replacement classes.")
         case "add_student_to_student_roster":

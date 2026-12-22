@@ -85,6 +85,11 @@ def _build_tools() -> types.Tool:
             ),
         ),
         types.FunctionDeclaration(
+            name="get_current_pending_replacements_for_student",
+            description="Get the pending replacement classes to be done for students",
+            parameters=types.Schema(type="OBJECT", properties={}),
+        ),
+        types.FunctionDeclaration(
             name="get_schedule_for_term",
             description="Get a student's schedule for a specific term/date range, e.g. 'Jan to March' -> months=['Jan','Feb','Mar']. Use this when a specific date range or term is mentioned. If no year given, assume current year.",
             parameters=types.Schema(

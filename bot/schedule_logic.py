@@ -52,7 +52,6 @@ def find_matching_dates(day_index: int, month_in_nums: list[str]) -> list[tuple[
 
 def remove_absent_class(matchingDates: list[tuple[date, str]], absentList: list[str]) -> list[tuple[date, str]]:
     for d in absentList:
-        print(f"Removing absent date: {d}")
         date_to_remove = dateFormatter(d)
         matchingDates = [(dd, s) for (dd, s) in matchingDates if dd != date_to_remove]
     return matchingDates
@@ -147,3 +146,23 @@ def build_full_schedule(
                       f"Do let me know if you have any questions. 😁")
 
     return "\n".join(lines)
+
+def find_pending_replacements(student_schedule: str) -> tuple[str, int]:
+    """
+    Find pending replacement classes in the student's schedule.
+    Returns a tuple of the student's name and the count of pending replacement classes.
+    """
+    lines = student_schedule.splitlines()
+    pending_replacements = []
+    student_name = ""
+
+    line_count = 0
+    replacement_count = 0
+    for line in lines:
+        if line_count == 0: 
+            student_name = line.split(" Piano Semester")[0].strip()  # Extract the student's name from the first line
+        line_count += 1
+        if "*pending replacement*" in line:
+            replacement_count += 1
+
+    return student_name, replacement_count

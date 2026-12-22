@@ -33,7 +33,7 @@ from app.services import attendance as attendance_services
 from app.schemas import AbsenceCreate, ReplacementCreate
 import roster_logic
 import urllib.parse
-from schedule_logic import build_full_schedule
+from schedule_logic import build_full_schedule, find_pending_replacements
 from gemini_helpers import route_text, route_text_with_context, route_audio
 from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
 from short_io_api_client import AuthenticatedClient
@@ -356,19 +356,34 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
             "\n".join(f"⚠️ Missing required argument: {key}" for key in missing)
         )
         return
-    if intent == "get_student_roster":
-        roster = roster_logic.timetable_to_text()
-        await update.message.reply_text(f"Current student roster:\n{roster}")
-    elif intent == "add_student_to_student_roster":
-        await _prompt_add_student_confirmation(update.message, context, args)
-    elif intent in CONFIRMATION_INTENTS:
-        await _prompt_report_confirmation(update.message, context, intent, args)
 
-    elif intent == "get_full_schedule_for_student":
-        text = generate_student_schedule(args["name"])
-        await send_draft(update.message, args["name"], text)
-    else:
-        await update.message.reply_text(f"⚠️ I don't know how to handle '{intent}' yet.")
+    match intent:
+        case "get_student_roster":
+            roster = roster_logic.timetable_to_text()
+            await update.message.reply_text(f"Current student roster:\n{roster}")
+        case "get_current_pending_replacements_for_student":
+            await update.message.reply_text(f"Finding which students have pending replacement classes to do...")
+            pending_replacements = generate_pending_student_replacement_classes()
+            if pending_replacements:
+                await update.message.reply_text("\n".join(pending_replacements))
+            else:
+                await update.message.reply_text("No students have pending replacement classes.")
+        case "add_student_to_student_roster":
+            await _prompt_add_student_confirmation(update.message, context, args)
+        case _ if intent in CONFIRMATION_INTENTS:
+            await _prompt_report_confirmation(update.message, context, intent, args)
+        case "get_full_schedule_for_student":
+            text = generate_student_schedule(args["name"])
+            await send_draft(update.message, args["name"], text)
+        case _ if intent is None:
+            await update.message.reply_text(
+                "Sorry, I didn't catch a clear request. Try:\n"
+                "• \"Show me Emmett's schedule\"\n"
+                "• \"Edelle can't come 19 August\""
+            )
+            return
+        case _:
+            await update.message.reply_text(f"⚠️ I don't know how to handle '{intent}' yet.")
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:

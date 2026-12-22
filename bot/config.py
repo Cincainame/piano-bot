@@ -15,7 +15,7 @@ PONDERING_LIST = [
     "Hold on, I need to pretend I'm not confused.",
     "Interesting... you really chose this question.",
     "Let me untangle this mess.",
-    "Alright, let's figure this out."
+    "Alright, let's figure this out.",
     "Okay, this is actually harder than it looks.",
     "Give me a moment, I need to work overtime.",
     "My imaginary coffee is not helping, but I'll try.",

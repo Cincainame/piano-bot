@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 def find_relative_date(absent_date: str) -> str:
     """
     Given a date, find is this date is actually this weeks' Saturday 
-    or else just return the absent_date (%d-%M).
+    or else just return the absent_date (%d-%m).
     """
     today = datetime.now().date()
     absent_date_obj = datetime.strptime(absent_date, "%d-%m-%Y").date()
@@ -23,7 +23,7 @@ def find_relative_date(absent_date: str) -> str:
     if absent_date_obj == next_saturday:
         return "this Saturday"
 
-    return absent_date.format("%d-%M")
+    return absent_date_obj.strftime("%d-%m")
 
 def find_weekday_name(next_class_date: str) -> str:
     """
@@ -32,7 +32,7 @@ def find_weekday_name(next_class_date: str) -> str:
     next_class_date_obj = datetime.strptime(next_class_date, "%d-%m-%Y").date()
     return next_class_date_obj.strftime("%A")
 
-def generate_short_notice_text(absences: list[dict], next_class_date: str, absent_reason: str) -> str:
+def generate_short_notice_text(absences: list[str], next_class_date: str, absent_reason: str) -> str:
     """
     Generate a short notice text for teacher absence.
     """

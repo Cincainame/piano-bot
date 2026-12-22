@@ -139,7 +139,7 @@ def _build_tools() -> types.Tool:
 
 
 def _route(contents):
-    today = datetime.now().strftime("`%d-%m-%Y (%A)")
+    today = datetime.now().strftime("%d-%m-%Y (%A)")
     system_instruction = (
         f"{SYSTEM_INSTRUCTION}\n\nToday's date is {today}. "
         "When the user says 'today' or 'tomorrow', resolve it to the actual "
@@ -155,9 +155,15 @@ def _route(contents):
         )
     )
     parts = response.candidates[0].content.parts
+    text_parts = []
     for part in parts:
         if part.function_call:
             return part.function_call.name, dict(part.function_call.args)
+        if getattr(part, "text", None):
+            text_parts.append(part.text.strip())
+    reply_text = "\n".join(t for t in text_parts if t)
+    if reply_text:
+        return None, {"message": reply_text}
     return None, None  # Gemini didn't recognize a matching command
 
 def route_text(text: str):

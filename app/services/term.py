@@ -25,39 +25,54 @@ def add_term_db(record: TermCreate):
     return data[0]
 
 
+def _query_latest_term(student_id: int) -> dict | None:
+    result = (
+        supabase.table("term")
+        .select("*")
+        .eq("student_id", student_id)
+        .order("year", desc=True)
+        .order("id", desc=True)
+        .limit(1)
+        .execute()
+    )
+    if not result.data:
+        return None
+    return result.data[0]
+
+
+def _term_end_year_month(record: dict) -> tuple[int, int]:
+    months = record["term"]
+    year = record["year"]
+    prev_month = 0
+    for month in months:
+        if month < prev_month:
+            year += 1
+        prev_month = month
+    return year, months[-1]
+
+
 def add_term_if_needed(student_id: int):
-    existing_record = get_term_db(student_id)
+    existing_record = _query_latest_term(student_id)
 
     # current month integer
-    current_month = date.today().month
-    current_year = date.today().year
+    today = date.today()
+    current_month = today.month
+    current_year = today.year
     term_month = [((current_month - 1 + i) % 12) + 1 for i in range(3)]  # next three months
     record = TermCreate(student_id=student_id, year=current_year, term=term_month)
 
-    # only add term when last term month is less than current month or if no existing record
-    if not existing_record or existing_record["term"][-1] < current_month: 
+    # only add term when there is no existing record or the last term month has already passed
+    if not existing_record or _term_end_year_month(existing_record) < (current_year, current_month):
         return add_term_db(record)
     else:
         raise AppError(status_code=400, detail="Cannot add term for this student yet. Last term month is greater than or equal to current month.")
 
 
 def get_latest_term(student_id: int) -> dict | None:
-    query = supabase.table("term").select("*")
-
-    if student_id is not None:
-        query = query.eq("student_id", student_id)
-
-    result = (
-        query
-        .order("year", desc=True)
-        .order("id", desc=True)
-        .limit(1)
-        .execute()
-    )
-
-    if not result.data:      # no term yet for this student
+    latest = _query_latest_term(student_id)
+    if not latest:      # no term yet for this student
         return add_term_if_needed(student_id)
-    return result.data[0]
+    return latest
 
 
 def find_term_id_by_month(

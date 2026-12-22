@@ -143,7 +143,7 @@ def _pending_report_summary(intent: str, args: dict) -> str:
     if intent == "report_teacher_absence":
         # One entry marks EVERY student absent on that date — compact summary, no name list
         n = len(get_all_students())
-        lines = [f"• All {n} students absent on {a['absent_date']}" for a in args["absences"]]
+        lines = [f"• All {n} students absent on {a}" for a in args["absences"]]
     elif intent == "teacher_absence_short_notice":
         absent_dates = ", ".join([a for a in args["absences"]])
 
@@ -175,8 +175,7 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
     if intent == "report_teacher_absence":
         all_students = get_all_students()
         await message.reply_text(f"Processing absence report for {len(all_students)}...")
-        for absence in args["absences"]:
-            absent_date = absence["absent_date"]
+        for absent_date in args["absences"]:
             for student in all_students:
                 student_name = student.name
                 try:
@@ -194,7 +193,7 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
                     await message.reply_text(f"⚠️ {student_name}: {e.detail}")
                 except ValueError:
                     await message.reply_text(
-                        f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
+                        f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm or dd-mm-yyyy (e.g. 04-07 or 04-07-2026)."
                     )
         await message.reply_text("All done! 🥳")
     elif intent == "report_absence":
@@ -219,7 +218,7 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
                 await message.reply_text(f"⚠️ {student_name}: {e.detail}")
             except ValueError:
                 await message.reply_text(
-                    f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm (e.g. 04-07)."
+                    f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm or dd-mm-yyyy (e.g. 04-07 or 04-07-2026)."
                 )
     elif intent == "get_all_student_schedules":
         students = get_all_students()
@@ -260,7 +259,7 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
                 await message.reply_text(f"⚠️ {student_name}: {e.detail}")
             except ValueError:
                 await message.reply_text(
-                    f"⚠️ {student_name}: couldn't read date '{replacement_date}' — expected dd-mm (e.g. 04-07)."
+                    f"⚠️ {student_name}: couldn't read date '{replacement_date}' — expected dd-mm or dd-mm-yyyy (e.g. 04-07 or 04-07-2026)."
                 )
 
 
@@ -280,15 +279,16 @@ async def send_draft(message, student_name: str, schedule_text: str):
     await message.reply_text(f"{schedule_text}\n\n👉 Tap to open & send: {wa_link}")
 
 def _to_yyyymmdd_date(raw: str) -> date:
-    """Gemini's report_absence tool returns dd-mm (e.g. '04-07'); the API's
-    AbsenceBase needs a full date. Assume the current year — same convention
-    as get_schedule_for_term ('If no year given, assume current year')."""
-    if len(raw.split("-")) == 3:
-        day, month, year = raw.strip().split("-")
+    """Gemini returns dd-mm-yyyy (or dd-mm); the API's AbsenceBase needs a full
+    date. Assume the current year when no year is given."""
+    parts = raw.strip().split("-")
+    if len(parts) == 3:
+        day, month, year = parts
         return date(int(year), int(month), int(day))
-    elif len(raw.split("-")) == 2:
-        day, month = raw.strip().split("-")
+    if len(parts) == 2:
+        day, month = parts
         return date(date.today().year, int(month), int(day))
+    raise ValueError(f"Invalid date format: {raw}")
 
 def generate_student_schedule(studentName: str) -> str:
     student_name = studentName.strip()
@@ -306,20 +306,55 @@ def generate_student_schedule(studentName: str) -> str:
     absent_dates = get_absent_dates(student_id, latest_term_id)
     replacement_dates = get_replacement_dates(student_id, latest_term_id)
     
-    text = build_full_schedule(name=student_name, start_time=student_start_time, end_time=student_end_time, term=latest_term, absent_list=absent_dates, replace_list=replacement_dates, term_year=term_year)
+    text = build_full_schedule(
+        name=student_name,
+        start_time=student_start_time,
+        end_time=student_end_time,
+        term=latest_term,
+        absent_list=absent_dates,
+        replace_list=replacement_dates,
+        term_year=term_year,
+        day_of_week=student.day_of_week,
+    )
     
     return text
+
+def _find_missing_args(value, path: str = "") -> list[str]:
+    missing: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            sub_path = f"{path}.{k}" if path else k
+            missing.extend(_find_missing_args(v, sub_path))
+    elif isinstance(value, list):
+        if len(value) == 0:
+            missing.append(path)
+        else:
+            for i, item in enumerate(value):
+                missing.extend(_find_missing_args(item, f"{path}[{i}]"))
+    elif value is None or value == "None" or value == "":
+        missing.append(path)
+    return missing
 
 async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, args):
     # await update.message.reply_text(f"Intent: {intent}, args: {args}")
 
     args = args or {}  # route returns (None, None) when nothing matched — keeps the None-intent branch below reachable
-    reply_text = ""
-    for key, value in args.items():
-        if value is None or value == "None" or value == "":
-            reply_text += f"⚠️ Missing required argument: {key}\n"
-    if reply_text:
-        await update.message.reply_text(reply_text)
+    if intent is None:
+        clarification = args.get("message")
+        if clarification:
+            await update.message.reply_text(clarification)
+        else:
+            await update.message.reply_text(
+                "Sorry, I didn't catch a clear request. Try:\n"
+                "• \"Show me Emmett's schedule\"\n"
+                "• \"Edelle can't come 19 August\""
+            )
+        return
+    missing = _find_missing_args(args)
+    if missing:
+        await update.message.reply_text(
+            "\n".join(f"⚠️ Missing required argument: {key}" for key in missing)
+        )
         return
     if intent == "get_student_roster":
         roster = roster_logic.timetable_to_text()
@@ -332,13 +367,6 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
     elif intent == "get_full_schedule_for_student":
         text = generate_student_schedule(args["name"])
         await send_draft(update.message, args["name"], text)
-    elif intent is None:
-        await update.message.reply_text(
-            "Sorry, I didn't catch a clear request. Try:\n"
-            "• \"Show me Emmett's schedule\"\n"
-            "• \"Edelle can't come 19 August\""
-        )
-        return
     else:
         await update.message.reply_text(f"⚠️ I don't know how to handle '{intent}' yet.")
 
@@ -360,7 +388,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                     return
 
-                merged_args = {**pending_action.get("args", {}), **args}
+                cleaned_args = {
+                    k: v for k, v in args.items()
+                    if v is not None and v != "None" and v != ""
+                }
+                merged_args = {**pending_action.get("args", {}), **cleaned_args}
                 _set_pending_action(context, "add_student_to_student_roster", merged_args, stage="awaiting_confirmation")
                 await update.message.reply_text(
                     _pending_add_student_summary(merged_args) + "\n\nWhat would you like to do next?",
@@ -411,7 +443,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             await _finalize_add_student(query.message, context, pending_action["args"])
         except ValueError as e:
             await query.message.reply_text(f"⚠️ {e}")
-            await _clear_pending_action(context)
+            _clear_pending_action(context)
         return
 
     if query.data == ADD_STUDENT_EDIT_CALLBACK:

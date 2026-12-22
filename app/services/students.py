@@ -1,7 +1,7 @@
 
 from app.exceptions import AppError
 
-from app.schemas import StudentResponse
+from app.schemas import StudentCreate, StudentResponse
 from app.services.supabase_client import supabase
 
 def get_all_students() -> list[StudentResponse]:
@@ -30,4 +30,10 @@ def get_student_by_name(name: str) -> StudentResponse:
     )
     if not data:
         raise AppError(status_code=404, detail="Student not found")
+    return StudentResponse(**data[0])
+
+def create_student(record: StudentCreate) -> StudentResponse:
+    data = supabase.table("student").insert(record.model_dump(mode="json")).execute().data
+    if not data:
+        raise AppError(status_code=400, detail="Insert failed")
     return StudentResponse(**data[0])

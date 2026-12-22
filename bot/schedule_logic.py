@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import TypedDict
 
 lessons_per_term = 11
-today = date.today()
 
 month_num_to_str = {
     1: 'Jan', 2: 'Feb', 3: 'Mar', 4: 'Apr', 5: 'May', 6: 'Jun',
@@ -36,7 +35,7 @@ def dateFormatter(raw_date: str) -> date:
     return date(int(year), int(month_str), int(day_str))
 
 def statusPicker(d: date) -> str:
-    return "✅" if d < today else "⭐"
+    return "✅" if d < date.today() else "⭐"
 
 def find_matching_dates(day_index: int, month_in_nums: list[str]) -> list[tuple[date, str]]:
     matching_dates = []
@@ -84,16 +83,26 @@ def determine_year_for_term(term: list[int], term_year: int = None) -> list[str]
         
     return result_month
 
-def build_full_schedule(name: str, start_time: str, end_time: str, term: list[int], absent_list=None, replace_list=None, special_list=None, term_year: int = None) -> str:
+def build_full_schedule(
+    name: str,
+    start_time: str,
+    end_time: str,
+    term: list[int],
+    absent_list=None,
+    replace_list=None,
+    special_list=None,
+    term_year: int = None,
+    day_of_week: str = "Saturday",
+) -> str:
     """
-    Main entry point. absent_list / replace_list: lists of 'dd-mm' strings.
+    Main entry point. absent_list / replace_list: lists of 'YYYY-MM-DD' strings.
     special_list: list of (info_string, slot_index) tuples.
     """
     absent_list = absent_list or []
     replace_list = replace_list or []
     special_list = special_list or []
 
-    day_time = "Saturday"
+    day_time = day_of_week or "Saturday"
 
     months = determine_year_for_term(term, term_year)
     months_str = ", ".join(month_num_to_str[m] for m in term)

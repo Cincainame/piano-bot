@@ -1,32 +1,29 @@
 from datetime import datetime, time
 
-from sqlalchemy import select
-
-from app.database import Student, session_scope
+from app.schemas import StudentCreate
+from app.services.students import create_student, get_all_students
 
 
 def _fmt(t: time) -> str:
-    """app.database stores time columns as datetime.time; roster_logic works
+    """StudentResponse stores time fields as datetime.time; roster_logic works
     on 'HH:MM' strings, so convert at the boundary."""
     return t.strftime("%H:%M")
 
 
 def read_timetable():
-    with session_scope() as session:
-        students = session.scalars(
-            select(Student).order_by(Student.day_of_week, Student.start_time)
-        ).all()
-        # Build plain dicts *inside* the session — accessing attributes after
-        # the session closes raises DetachedInstanceError.
-        return [
-            {
-                "day": student.day_of_week,
-                "start": _fmt(student.start_time),
-                "end": _fmt(student.end_time),
-                "students": student.name,
-            }
-            for student in students
-        ]
+    students = sorted(
+        get_all_students(),
+        key=lambda student: (student.day_of_week, student.start_time),
+    )
+    return [
+        {
+            "day": student.day_of_week,
+            "start": _fmt(student.start_time),
+            "end": _fmt(student.end_time),
+            "students": student.name,
+        }
+        for student in students
+    ]
 
 def timetable_to_text():
     lines = []
@@ -62,41 +59,40 @@ def timetable_to_text():
 
     return "\n".join(lines)
 
-def add_student_to_student_roster(name: str, start_time: str, end_time: str):
+def add_student_to_student_roster(name: str, start_time: str, end_time: str, day_of_week: str = "Saturday"):
     start_time, end_time = normalize_time_range(start_time, end_time)
-    with session_scope() as session:
-        students = session.scalars(
-            select(Student).where(Student.day_of_week == "Saturday")
-        ).all()
-        timetable = [
-            {
-                "day": student.day_of_week,
-                "start": _fmt(student.start_time),
-                "end": _fmt(student.end_time),
-                "students": student.name,
-            }
-            for student in students
-        ]
-        conflict = check_time_conflict(timetable, start=start_time, end=end_time)
+    students = [
+        student for student in get_all_students()
+        if student.day_of_week == day_of_week
+    ]
+    timetable = [
+        {
+            "day": student.day_of_week,
+            "start": _fmt(student.start_time),
+            "end": _fmt(student.end_time),
+            "students": student.name,
+        }
+        for student in students
+    ]
+    conflict = check_time_conflict(timetable, start=start_time, end=end_time)
 
-        if conflict:
-            raise ValueError(
-                f"Time slot {start_time}-{end_time} is already taken by "
-                f"{conflict[0]['students']}."
-            )
-
-        session.add(
-            Student(
-                name=name,
-                start_time=datetime.strptime(start_time, "%H:%M").time(),
-                end_time=datetime.strptime(end_time, "%H:%M").time(),
-                day_of_week="Saturday",
-                # phone_no is NOT NULL in the real schema but the bot flow
-                # doesn't collect it (WhatsApp numbers come from
-                # student_data.json) — store empty for now.
-                phone_no="",
-            )
+    if conflict:
+        raise ValueError(
+            f"Time slot {start_time}-{end_time} is already taken by "
+            f"{conflict[0]['students']}."
         )
+
+    create_student(
+        StudentCreate(
+            name=name,
+            start_time=datetime.strptime(start_time, "%H:%M").time(),
+            end_time=datetime.strptime(end_time, "%H:%M").time(),
+            day_of_week=day_of_week,
+            # phone_no is NOT NULL in the schema but the bot flow doesn't
+            # collect it yet — store empty for now.
+            phone_no="",
+        )
+    )
 
 
 

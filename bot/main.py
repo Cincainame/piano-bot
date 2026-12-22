@@ -319,6 +319,21 @@ def generate_student_schedule(studentName: str) -> str:
     
     return text
 
+def generate_pending_student_replacement_classes() -> list[str]:
+    students = get_all_students()
+    pending_replacement_info = []
+    for student in students:
+        text = generate_student_schedule(student.name)
+        student_name, pending_replacements = find_pending_replacements(text)
+
+        if pending_replacements > 0:
+            label = "class" if pending_replacements == 1 else "classes"
+            pending_replacement_info.append(
+                f"{student_name}: {pending_replacements} pending replacement {label}"
+            )
+
+    return pending_replacement_info
+
 def _find_missing_args(value, path: str = "") -> list[str]:
     missing: list[str] = []
     if isinstance(value, dict):
@@ -356,13 +371,12 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
             "\n".join(f"⚠️ Missing required argument: {key}" for key in missing)
         )
         return
-
     match intent:
         case "get_student_roster":
             roster = roster_logic.timetable_to_text()
             await update.message.reply_text(f"Current student roster:\n{roster}")
         case "get_current_pending_replacements_for_student":
-            await update.message.reply_text(f"Finding which students have pending replacement classes to do...")
+            await update.message.reply_text("Finding which students have pending replacement classes to do...")
             pending_replacements = generate_pending_student_replacement_classes()
             if pending_replacements:
                 await update.message.reply_text("\n".join(pending_replacements))
@@ -375,13 +389,6 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         case "get_full_schedule_for_student":
             text = generate_student_schedule(args["name"])
             await send_draft(update.message, args["name"], text)
-        case _ if intent is None:
-            await update.message.reply_text(
-                "Sorry, I didn't catch a clear request. Try:\n"
-                "• \"Show me Emmett's schedule\"\n"
-                "• \"Edelle can't come 19 August\""
-            )
-            return
         case _:
             await update.message.reply_text(f"⚠️ I don't know how to handle '{intent}' yet.")
 

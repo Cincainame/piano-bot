@@ -95,15 +95,16 @@ def _build_tools() -> types.Tool:
         ),
         types.FunctionDeclaration(
             name="get_schedule_for_term",
-            description="Get a student's schedule for a specific term/date range, e.g. 'Jan to March' -> months=['Jan','Feb','Mar']. Use this when a specific date range or term is mentioned. If no year given, assume current year.",
+            description="Get a student's schedule for a specific term. Use this when a month, a range of months, or the previous/next term is mentioned. month is the first month mentioned as a number, e.g. 'Jan to March' -> 1. Only give year if the user says one, and make it the year of that first month, e.g. 'Nov to Jan 2027' -> month 11, year 2026. For 'last term', 'previous term' or 'next term', give relative instead of month and year.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "name": name_schema,
-                    "months": types.Schema(type="ARRAY", items=str_schema),
+                    "month": types.Schema(type="INTEGER"),
                     "year": types.Schema(type="INTEGER"),
+                    "relative": types.Schema(type="STRING", enum=["previous", "next"]),
                 },
-                required=["name", "months"],
+                required=["name"],
             ),
         ),
         types.FunctionDeclaration(

@@ -134,6 +134,44 @@ class BotActionsTest(unittest.IsolatedAsyncioTestCase):
             await bot.global_error_handler(update, self.context)
         self.assertIn("Unexpected error", message.replies[0])
 
+    # --- viewing by term ---
+
+    async def test_view_schedule_by_term(self):
+        for year, months in ((2026, [1, 2, 3]), (2027, [1, 2, 3])):
+            db.table("term").insert({"student_id": 1, "year": year, "term": months}).execute()
+        db.table("absence").insert({"student_id": 1, "term_id": 4, "absent_date": "2027-01-02"}).execute()
+
+        replies = (await self.ask("get_schedule_for_term", {"name": "Joanne", "month": 2})).replies
+        self.assertIn("starts 2027", replies[0])  # no year given: the latest one
+        self.assertIn("Absent Date - 02 January", replies[1])
+
+        replies = (await self.ask("get_schedule_for_term", {"name": "Joanne", "month": 2, "year": 2026})).replies
+        self.assertIn("starts 2026", replies[0])
+        self.assertNotIn("Absent Date", replies[1])
+
+    def test_find_term_that_crosses_new_year(self):
+        db.tables["term"] = [{"id": 1, "student_id": 1, "year": 2026, "term": [11, 12, 1]}]
+        for year in (None, 2027):
+            self.assertEqual(terms.find_term_by_month(1, 1, year)["id"], 1)
+        self.assertIsNone(terms.find_term_by_month(1, 1, 2026))
+
+    async def test_view_previous_and_next_term(self):
+        view = {"name": "Joanne", "relative": "next"}
+        with self.assertRaisesRegex(AppError, "Joanne has no saved next term."):
+            await self.ask("get_schedule_for_term", view)
+        for year, months in ((2026, [7, 8, 9]), (2027, [1, 2, 3])):
+            db.table("term").insert({"student_id": 1, "year": year, "term": months}).execute()
+        self.assertIn("Jan, Feb, Mar", (await self.ask("get_schedule_for_term", view)).replies[0])
+        view["relative"] = "previous"
+        self.assertIn("Jul, Aug, Sep", (await self.ask("get_schedule_for_term", view)).replies[0])
+        with self.assertRaisesRegex(AppError, "Which term"):
+            await self.ask("get_schedule_for_term", {"name": "Joanne"})
+
+    async def test_viewing_a_missing_term_creates_nothing(self):
+        with self.assertRaisesRegex(AppError, "Joanne has no saved term covering Jan 2027."):
+            await self.ask("get_schedule_for_term", {"name": "Joanne", "month": 1, "year": 2027})
+        self.assertEqual(len(db.tables["term"]), 2)
+
     # --- short notice ---
 
     async def test_short_notice_saves_absences_and_updates_schedule(self):

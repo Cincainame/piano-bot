@@ -27,6 +27,8 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, ApplicationHandlerStop, MessageHandler, CallbackQueryHandler, TypeHandler, filters, ContextTypes
 from app.exceptions import AppError
 from app.services.term import (
+    find_adjacent_term,
+    find_term_by_month,
     get_current_term,
     get_or_create_term_for_date,
     get_previous_term,
@@ -458,6 +460,21 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         case "get_full_schedule_for_student":
             text = generate_student_schedule(args["name"])
             await send_draft(update.message, args["name"], text)
+        case "get_schedule_for_term":
+            student = get_student_by_name(args["name"])
+            if "relative" in args:
+                wanted = f"{args['relative']} term"
+                term = find_adjacent_term(student.id, args["relative"])
+            elif "month" in args:
+                wanted = f"term covering {month_num_to_str[args['month']]} {args.get('year', '')}".strip()
+                term = find_term_by_month(student.id, args["month"], args.get("year"))
+            else:
+                raise AppError(400, "Which term? Tell me a month, or say previous or next term.")
+            if not term:
+                raise AppError(404, f"{student.name} has no saved {wanted}.")
+            # The schedule text has no year, so say which one this is
+            await update.message.reply_text(f"{student.name}'s {_term_label(term)} term (starts {term['year']}):")
+            await send_draft(update.message, student.name, _build_term_schedule(student, term))
         case _:
             await update.message.reply_text(f"⚠️ I don't know how to handle '{intent}' yet.")
 

@@ -141,25 +141,20 @@ def get_previous_term(student_id: int, term: dict) -> dict | None:
     return earlier[-1] if earlier else None
 
 
-def find_term_id_by_month(
-    student_id: int,
-    month: int | None = None,
-    year: int | None = None,
-) -> TermResponse | None:
-    year = year or date.today().year
+def find_adjacent_term(student_id: int, which: str) -> dict | None:
+    """The saved term "previous" or "next" to the current one. Never creates a term."""
+    current = preview_term_for_date(student_id, date.today(), allow_upcoming=True)
+    if which == "previous":
+        return get_previous_term(student_id, current)
+    end = term_months(current)[-1]
+    return next((t for t in get_terms(student_id) if term_months(t)[0] > end), None)
 
-    query = (
-        supabase.table("term")
-        .select("*")
-        .eq("student_id", student_id)
-        .eq("year", year)
-    )
 
-    if month is not None:
-        query = query.contains("term", [str(month)])
-
-    result = query.order("id", desc=True).limit(1).execute()
-
-    if not result.data:
-        return None
-    return result.data[0]
+def find_term_by_month(student_id: int, month: int, year: int | None = None) -> dict | None:
+    """The saved term covering a month, or the latest one that does if no year
+    is given. Never creates a term."""
+    for term in reversed(get_terms(student_id)):
+        years = [year] if year else [term["year"], term["year"] + 1]
+        if any(term_covers(term, (y, month)) for y in years):
+            return term
+    return None

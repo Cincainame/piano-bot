@@ -24,7 +24,7 @@ import json
 import random
 from datetime import date
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, MessageHandler, CallbackQueryHandler, filters, ContextTypes
+from telegram.ext import Application, ApplicationHandlerStop, MessageHandler, CallbackQueryHandler, TypeHandler, filters, ContextTypes
 from app.exceptions import AppError
 from app.services.term import (
     get_current_term,
@@ -40,12 +40,13 @@ import roster_logic
 import urllib.parse
 from schedule_logic import build_full_schedule, find_pending_replacements, month_num_to_str
 from gemini_helpers import route_text, route_text_with_context, route_audio
-from config import PONDERING_LIST, TELEGRAM_BOT_TOKEN
+from config import ALLOWED_USER_IDS, PONDERING_LIST, TELEGRAM_BOT_TOKEN
 from short_io_api_client import AuthenticatedClient
 from short_io_api_client.api.link_management import post_links
 from short_io_api_client.models import PostLinksBody
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)  # INFO logs request URLs, which contain the bot token
 logger = logging.getLogger(__name__)
 
 PENDING_ACTION_KEY = "pending_action"
@@ -54,7 +55,7 @@ ADD_STUDENT_EDIT_CALLBACK = "add_student_edit"
 ADD_STUDENT_CANCEL_CALLBACK = "add_student_cancel"
 REPORT_CONFIRM_CALLBACK = "report_confirm"
 REPORT_CANCEL_CALLBACK = "report_cancel"
-CONFIRMATION_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement", "teacher_absence_short_notice", "get_all_student_schedules")
+CONFIRMATION_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement", "teacher_absence_short_notice", "get_all_student_schedules", "delete_attendance_record", "edit_attendance_record")
 
 YEAR = date.today().year
 load_dotenv(override=True)
@@ -89,11 +90,12 @@ def _clear_pending_action(context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop(PENDING_ACTION_KEY, None)
 
 
-def _set_pending_action(context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict, stage: str):
+def _set_pending_action(context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict, prompt):
     context.user_data[PENDING_ACTION_KEY] = {
         "intent": intent,
         "args": args,
-        "stage": stage,
+        "stage": "awaiting_confirmation",
+        "message_id": prompt.message_id,  # so buttons on an older prompt can't confirm this one
     }
 
 
@@ -129,11 +131,11 @@ def _pending_add_student_summary(args: dict) -> str:
 
 
 async def _prompt_add_student_confirmation(message, context: ContextTypes.DEFAULT_TYPE, args: dict):
-    _set_pending_action(context, "add_student_to_student_roster", args, stage="awaiting_confirmation")
-    await message.reply_text(
+    prompt = await message.reply_text(
         _pending_add_student_summary(args) + "\n\nWhat would you like to do next?",
         reply_markup=_pending_add_student_keyboard(),
     )
+    _set_pending_action(context, "add_student_to_student_roster", args, prompt)
 
 
 def _report_confirmation_keyboard() -> InlineKeyboardMarkup:
@@ -176,24 +178,50 @@ def _pending_report_summary(intent: str, args: dict) -> str:
 
         lines = [f"• Writing notice for teacher absent on {absent_dates}",
                 f"• Next class on {args['next_class_date']}",
-                f"• Reason: {args.get('absent_reason', 'No reason provided')}"
+                f"• Reason: {args.get('absent_reason', 'No reason provided')}",
+                f"• All {len(get_all_students())} students will be marked absent on {absent_dates}",
                 ]
     elif intent == "report_absence":
         lines = [f"• {a['name']} absent on {a['absent_date']}" for a in args["absences"]]
     elif intent == "get_all_student_schedules":
         n = len(get_all_students())
         return f"You sure you want to send schedules to all {n} students?"
+    elif intent == "delete_attendance_record":
+        lines = [f"• Delete {_record_line(r)}" for r in args["records"]]
+    elif intent == "edit_attendance_record":
+        lines = [f"• Move {_record_line(r)}" for r in args["records"]]
     else:  # report_replacement
         lines = _replacement_summary_lines(args["replacements"])
     return "You sure this correct ah:\n" + "\n".join(lines)
 
 
 async def _prompt_report_confirmation(message, context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict):
-    _set_pending_action(context, intent, args, stage="awaiting_confirmation")
-    await message.reply_text(
+    prompt = await message.reply_text(
         _pending_report_summary(intent, args) + "\n\nWhat would you like to do next?",
         reply_markup=_report_confirmation_keyboard(),
     )
+    _set_pending_action(context, intent, args, prompt)
+
+
+def _record_line(r: dict) -> str:
+    line = f"{r['name']}'s {r['record_type']} on {r['date']}"
+    return f"{line} → {r['new_date']}" if "new_date" in r else line
+
+
+def _record_absence(student, absent_date: str) -> str:
+    """Save one absence and return the line to show the user."""
+    try:
+        record = AbsenceCreate(
+            student_id=student.id,
+            absent_date=_to_yyyymmdd_date(absent_date),
+        )
+        created = attendance_services.create_absence(record)
+        return f"✅ Recorded {student.name} absent on {absent_date} (term {created.get('term_id', '?')})."
+    except AppError as e:
+        # 400 duplicate absence or no term — user-facing, not a crash
+        return f"⚠️ {student.name}: {e.detail}"
+    except ValueError:
+        return f"⚠️ {student.name}: couldn't read date '{absent_date}' — expected dd-mm or dd-mm-yyyy (e.g. 04-07 or 04-07-2026)."
 
 
 async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: str, args: dict):
@@ -204,24 +232,7 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
         await message.reply_text(f"Processing absence report for {len(all_students)}...")
         for absent_date in args["absences"]:
             for student in all_students:
-                student_name = student.name
-                try:
-                    record = AbsenceCreate(
-                        student_id=student.id,
-                        absent_date=_to_yyyymmdd_date(absent_date),
-                    )
-                    created = attendance_services.create_absence(record)
-                    await message.reply_text(
-                        f"✅ Recorded {student_name} absent on {absent_date} "
-                        f"(term {created.get('term_id', '?')})."
-                    )
-                except AppError as e:
-                    # 404 student not found / 400 duplicate absence or no term — user-facing, not a crash
-                    await message.reply_text(f"⚠️ {student_name}: {e.detail}")
-                except ValueError:
-                    await message.reply_text(
-                        f"⚠️ {student_name}: couldn't read date '{absent_date}' — expected dd-mm or dd-mm-yyyy (e.g. 04-07 or 04-07-2026)."
-                    )
+                await message.reply_text(_record_absence(student, absent_date))
         await message.reply_text("All done! 🥳")
     elif intent == "report_absence":
         await message.reply_text(f"Processing absence report for {len(args['absences'])} students...")
@@ -259,6 +270,9 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
         students = get_all_students()
         absent_reason = args.get("absent_reason", "")
         text = generate_short_notice_text(args["absences"], args["next_class_date"], absent_reason)
+        # Save first, so the schedules below leave the cancelled dates out
+        for absent_date in args["absences"]:
+            await message.reply_text("\n".join(_record_absence(s, absent_date) for s in students))
         full_reply_text = ""
         for student in students:
             student_schedule = generate_student_schedule(student.name)  # rebuild schedule for each student
@@ -266,6 +280,27 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
             student_schedule_link = build_wa_link(student.phone_no, student_schedule)
             full_reply_text += f"To {student.name}:\n   - Schedule: {student_schedule_link}\n   - Notice: {short_notice_link}\n"
         await message.reply_text(full_reply_text)
+    elif intent in ("delete_attendance_record", "edit_attendance_record"):
+        records = []
+        for r in args["records"]:
+            names = [s.name for s in get_all_students()] if r["name"] == "everyone" else [r["name"]]
+            records += [{**r, "name": name} for name in names]
+        for r in records:
+            try:
+                student = get_student_by_name(r["name"])
+                day = _to_yyyymmdd_date(r["date"])
+                if intent == "delete_attendance_record":
+                    attendance_services.delete_record(r["record_type"], student.id, day)
+                    await message.reply_text(f"✅ Deleted {_record_line(r)}.")
+                else:
+                    attendance_services.change_record_date(
+                        r["record_type"], student.id, day, _to_yyyymmdd_date(r["new_date"])
+                    )
+                    await message.reply_text(f"✅ Moved {_record_line(r)}.")
+            except AppError as e:
+                await message.reply_text(f"⚠️ {r['name']}: {e.detail}")
+            except ValueError:
+                await message.reply_text(f"⚠️ Couldn't read the date in {_record_line(r)} — expected dd-mm-yyyy.")
     elif intent == "report_replacement":
         await message.reply_text(f"Processing replacement report for {len(args['replacements'])} students...")
         for replacement in args["replacements"]:
@@ -304,12 +339,11 @@ async def _finalize_add_student(message, context: ContextTypes.DEFAULT_TYPE, arg
         start_time=args["start_time"],
         end_time=args["end_time"],
     )
-    _clear_pending_action(context)
     await message.reply_text(f"Added {args['name']} to the roster.")
     await message.reply_text(f"Updated roster:\n{roster_logic.timetable_to_text()}")
 
 async def send_draft(message, student_name: str, schedule_text: str):
-    student = get_student_by_name(student_name)  # raises ValueError if not found
+    student = get_student_by_name(student_name)  # raises AppError if not found
     wa_link = build_wa_link(student.phone_no, schedule_text)
     await message.reply_text(f"{schedule_text}\n\n👉 Tap to open & send: {wa_link}")
 
@@ -450,11 +484,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if v is not None and v != "None" and v != ""
                 }
                 merged_args = {**pending_action.get("args", {}), **cleaned_args}
-                _set_pending_action(context, "add_student_to_student_roster", merged_args, stage="awaiting_confirmation")
-                await update.message.reply_text(
-                    _pending_add_student_summary(merged_args) + "\n\nWhat would you like to do next?",
-                    reply_markup=_pending_add_student_keyboard(),
-                )
+                await _prompt_add_student_confirmation(update.message, context, merged_args)
                 return
 
             await update.message.reply_text(
@@ -464,20 +494,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         intent, args = route_text(update.message.text)
         await dispatch(update, context, intent, args)
-    except ValueError as e:
-        await update.message.reply_text(f"⚠️ {e}")  # e.g. student not found in student_data.json
+    except (AppError, ValueError) as e:
+        await update.message.reply_text(f"⚠️ {e}")  # e.g. student not found
     except Exception:
         logger.exception("handle_text failed")
         await update.message.reply_text("⚠️ Something went wrong on my end — try rephrasing?")
 
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
+        pending_action = _get_pending_action(context)
+        if pending_action and pending_action["stage"] == "awaiting_confirmation":
+            await update.message.reply_text(
+                "Please use the buttons above to confirm or cancel the pending action, then send this again."
+            )
+            return
+
         await update.message.reply_text(PONDERING_LIST[random.randint(0, len(PONDERING_LIST) - 1)]) 
         voice_file = await update.message.voice.get_file()
         audio_bytes = await voice_file.download_as_bytearray()
         intent, args = route_audio(bytes(audio_bytes))
         await dispatch(update, context, intent, args)
-    except ValueError as e:
+    except (AppError, ValueError) as e:
         await update.message.reply_text(f"⚠️ {e}")
     except Exception:
         logger.exception("handle_voice failed")
@@ -489,18 +526,18 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     pending_action = _get_pending_action(context)
-    if not pending_action:
+    if not pending_action or query.message.message_id != pending_action["message_id"]:
         await query.answer("This request is no longer pending.", show_alert=True)
         return
 
     if query.data == ADD_STUDENT_CONFIRM_CALLBACK:
+        _clear_pending_action(context)
+        await query.answer()
+        await query.message.edit_reply_markup(reply_markup=None)
         try:
-            await query.answer()
-            await query.message.edit_reply_markup(reply_markup=None)
             await _finalize_add_student(query.message, context, pending_action["args"])
-        except ValueError as e:
+        except (AppError, ValueError) as e:
             await query.message.reply_text(f"⚠️ {e}")
-            _clear_pending_action(context)
         return
 
     if query.data == ADD_STUDENT_EDIT_CALLBACK:
@@ -530,7 +567,10 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         _clear_pending_action(context)
         await query.answer()
         await query.message.edit_reply_markup(reply_markup=None)
-        await _finalize_report(query.message, context, intent, pending_action["args"])
+        try:
+            await _finalize_report(query.message, context, intent, pending_action["args"])
+        except (AppError, ValueError) as e:
+            await query.message.reply_text(f"⚠️ {e}")
         return
 
     if query.data == REPORT_CANCEL_CALLBACK:
@@ -545,14 +585,25 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 # Global safety net — catches anything that slips past the try/excepts above
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     logger.exception("Unhandled exception", exc_info=context.error)
-    if isinstance(update, Update) and update.message:
-        await update.message.reply_text("⚠️ Unexpected error — I've logged it, please try again.")
+    # effective_message also covers button taps, where update.message is None
+    if isinstance(update, Update) and update.effective_message:
+        await update.effective_message.reply_text("⚠️ Unexpected error — I've logged it, please try again.")
+
+async def block_strangers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Runs before every other handler and stops anyone not in ALLOWED_USER_IDS."""
+    user = update.effective_user
+    if user and user.id in ALLOWED_USER_IDS:
+        return
+    if user and update.message:
+        await update.message.reply_text(f"⛔ This bot is private. Your Telegram ID is {user.id}.")
+    raise ApplicationHandlerStop
 
 def main():
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
-    app.add_handler(MessageHandler(filters.VOICE, handle_voice))
+    app.add_handler(TypeHandler(Update, block_strangers), group=-1)
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.VOICE, handle_voice))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))  
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_error_handler(global_error_handler)
     app.run_polling()
 

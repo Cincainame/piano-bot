@@ -30,7 +30,9 @@ def get_student_by_name(name: str) -> StudentResponse:
     )
     if not data:
         raise AppError(status_code=404, detail="Student not found")
-    return StudentResponse(**data[0])
+    # The pattern also matches longer names ("Jo" finds "Joanne"), so prefer an exact one
+    exact = [s for s in data if s["name"].lower() == name.lower()]
+    return StudentResponse(**(exact or data)[0])
 
 def create_student(record: StudentCreate) -> StudentResponse:
     data = supabase.table("student").insert(record.model_dump(mode="json")).execute().data

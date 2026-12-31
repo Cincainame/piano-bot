@@ -8,6 +8,8 @@ TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_KEY"]
+# Comma-separated Telegram user IDs. Empty means nobody can use the bot.
+ALLOWED_USER_IDS = {int(i) for i in os.environ.get("ALLOWED_USER_IDS", "").split(",") if i.strip()}
 
 PONDERING_LIST = [
     "Hmm... let me think about this one.",

@@ -11,6 +11,9 @@ PostgreSQL driver used by SQLAlchemy — set `DATABASE_URL` to a
 1. Run `pipenv install`.
 2. Copy `.env.example` to `.env` and replace `DATABASE_URL` with your Supabase
    Postgres connection string.
+   Also set `ALLOWED_USER_IDS` to the Telegram user IDs that may use the bot,
+   separated by commas. Until it is set, the bot refuses everyone and replies
+   with the sender's ID, so message it once to find yours.
 3. Make sure the existing `students` table has an integer primary key plus
    `name`, `start_time`, `end_time`, and `day_of_week` columns. If the table
    does not exist, `scripts/seed_schedule.py` creates it.

@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "bot")]
 class FakeQuery:
     def __init__(self, rows):
         self.rows, self.filters, self.new = rows, [], None
+        self.pattern, self.changes, self.deleting = None, None, False
 
     def select(self, *_):
         return self
@@ -25,7 +26,15 @@ class FakeQuery:
         return self
 
     def ilike(self, key, pattern):
-        self.filters.append((key, pattern.strip("%")))
+        self.pattern = (key, pattern.strip("%").lower())
+        return self
+
+    def update(self, changes):
+        self.changes = changes
+        return self
+
+    def delete(self):
+        self.deleting = True
         return self
 
     def insert(self, row):
@@ -37,9 +46,16 @@ class FakeQuery:
             row = {**self.new, "id": len(self.rows) + 1}
             self.rows.append(row)
             return types.SimpleNamespace(data=[row])
-        return types.SimpleNamespace(
-            data=[r for r in self.rows if all(str(r[k]) == v for k, v in self.filters)]
-        )
+        found = [r for r in self.rows if all(str(r[k]) == v for k, v in self.filters)]
+        if self.pattern:
+            key, text = self.pattern
+            found = [r for r in found if text in r[key].lower()]
+        if self.changes is not None:
+            for r in found:
+                r.update(self.changes)
+        if self.deleting:
+            self.rows[:] = [r for r in self.rows if r not in found]
+        return types.SimpleNamespace(data=found)
 
 
 class FakeSupabase:
@@ -61,11 +77,15 @@ from app.services.attendance import create_absence  # noqa: E402
 
 
 class FakeMessage:
+    sent = 0
+
     def __init__(self):
         self.replies = []
 
     async def reply_text(self, text, **_):
         self.replies.append(text)
+        FakeMessage.sent += 1
+        return types.SimpleNamespace(message_id=FakeMessage.sent)
 
 
 class TermRolloverTest(unittest.IsolatedAsyncioTestCase):
@@ -190,7 +210,7 @@ class TermRolloverTest(unittest.IsolatedAsyncioTestCase):
         self.set_today(2027, 1, 5)
         self.assertEqual(
             bot.generate_pending_student_replacement_classes(),
-            ["Tara (Oct, Nov, Dec): 2 pending replacement classes"],
+            ["Tara (Oct, Nov, Dec): 2 pending"],
         )
 
 

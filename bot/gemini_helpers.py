@@ -1,5 +1,5 @@
 from google import genai
-from google.genai import types, errors
+from google.genai import types
 from app.services.students import get_all_students
 from config import GEMINI_API_KEY
 from datetime import datetime
@@ -50,6 +50,10 @@ def _build_tools() -> types.Tool:
         properties={"name": name_schema, "replacement_date": str_schema},
         required=["name", "replacement_date"],
     )
+
+    record_type_schema = types.Schema(type="STRING", enum=["absence", "replacement"])
+    # "everyone" is expanded to all students in bot/main.py
+    record_name_schema = types.Schema(type="STRING", enum=[*names, "everyone"])
 
     return types.Tool(function_declarations=[
         types.FunctionDeclaration(
@@ -140,6 +144,32 @@ def _build_tools() -> types.Tool:
                 required=["replacements"],
             ),
         ),
+        types.FunctionDeclaration(
+            name="delete_attendance_record",
+            description="Delete/remove/undo absences or replacement classes that were already recorded, by their date (dd-mm-yyyy format). To undo or cancel a teacher absence, use record_type 'absence' and name 'everyone'. If the user gives no date, ask for it.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"records": types.Schema(type="ARRAY", items=types.Schema(
+                    type="OBJECT",
+                    properties={"record_type": record_type_schema, "name": record_name_schema, "date": str_schema},
+                    required=["record_type", "name", "date"],
+                ))},
+                required=["records"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="edit_attendance_record",
+            description="Move absences or replacement classes that were already recorded from one date to another (dd-mm-yyyy format). Use when a recorded date was wrong or has changed. For a teacher absence, use name 'everyone'.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"records": types.Schema(type="ARRAY", items=types.Schema(
+                    type="OBJECT",
+                    properties={"record_type": record_type_schema, "name": record_name_schema, "date": str_schema, "new_date": str_schema},
+                    required=["record_type", "name", "date", "new_date"],
+                ))},
+                required=["records"],
+            ),
+        ),
     ])
 
 
@@ -179,11 +209,4 @@ def route_text_with_context(text: str, context: str):
     return _route([context, text])
 
 def route_audio(audio_bytes: bytes):
-    try:
-        return _route([types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg")])
-    except errors.APIError as e:
-        print(f"API error routing audio: {e}")
-        return None, None
-    except Exception as e:
-        print(f"Error routing audio: {e}")
-        return None, None
+    return _route([types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg")])

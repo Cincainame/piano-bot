@@ -72,6 +72,57 @@ def create_absence(record: AbsenceCreate):
         raise AppError(status_code=400, detail="Insert failed")
     return data[0]
 
+# Record type (also its table name) -> date column
+DATE_COLUMNS = {"absence": "absent_date", "replacement": "replacement_date"}
+
+def _record_exists(record_type: str, student_id: int, day: date) -> bool:
+    data = (
+        supabase.table(record_type)
+        .select("id")
+        .eq("student_id", student_id)
+        .eq(DATE_COLUMNS[record_type], day)
+        .execute()
+        .data
+    )
+    return len(data) > 0
+
+def delete_record(record_type: str, student_id: int, day: date):
+    if not _record_exists(record_type, student_id, day):
+        raise AppError(status_code=404, detail=f"No {record_type} recorded on {day:%d-%m-%Y}.")
+
+    data = (
+        supabase.table(record_type)
+        .delete()
+        .eq("student_id", student_id)
+        .eq(DATE_COLUMNS[record_type], day)
+        .execute()
+        .data
+    )
+    if not data:
+        raise AppError(status_code=400, detail="Delete failed")
+
+def change_record_date(record_type: str, student_id: int, day: date, new_day: date):
+    if not _record_exists(record_type, student_id, day):
+        raise AppError(status_code=404, detail=f"No {record_type} recorded on {day:%d-%m-%Y}.")
+    if _record_exists(record_type, student_id, new_day):
+        raise AppError(status_code=400, detail=f"There is already a {record_type} on {new_day:%d-%m-%Y}.")
+
+    changes = {DATE_COLUMNS[record_type]: new_day.isoformat()}
+    # A replacement still makes up for the same term's class; an absence belongs to the term it falls in
+    if record_type == "absence":
+        changes["term_id"] = get_or_create_term_for_date(student_id, new_day)["id"]
+
+    data = (
+        supabase.table(record_type)
+        .update(changes)
+        .eq("student_id", student_id)
+        .eq(DATE_COLUMNS[record_type], day)
+        .execute()
+        .data
+    )
+    if not data:
+        raise AppError(status_code=400, detail="Update failed")
+
 def check_existing_replacement(student_id: int, replacement_date: date) -> bool:
     # Not limited to one term: a replacement may be filed under the previous
     # term, and repeating it must not add it to the current one as well.

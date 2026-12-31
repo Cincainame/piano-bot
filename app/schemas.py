@@ -47,6 +47,7 @@ class TermBase(BaseModel):
     student_id: int
     year: int
     term: list[int]
+    waive_months: list[int] = []
 
 
 class TermCreate(TermBase):

@@ -19,6 +19,7 @@ for _p in (_PROJECT_ROOT, _THIS_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import calendar
 import logging
 import json
 import random
@@ -32,8 +33,11 @@ from app.services.term import (
     get_current_term,
     get_or_create_term_for_date,
     get_previous_term,
+    get_terms,
+    plan_waive,
     preview_term_for_date,
     term_months,
+    waive_month,
 )
 from app.services.students import get_all_students, get_student_by_name
 from app.services.attendance import get_absent_dates, get_replacement_dates
@@ -58,7 +62,7 @@ ADD_STUDENT_EDIT_CALLBACK = "add_student_edit"
 ADD_STUDENT_CANCEL_CALLBACK = "add_student_cancel"
 REPORT_CONFIRM_CALLBACK = "report_confirm"
 REPORT_CANCEL_CALLBACK = "report_cancel"
-CONFIRMATION_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement", "teacher_absence_short_notice", "get_all_student_schedules", "delete_attendance_record", "edit_attendance_record")
+CONFIRMATION_INTENTS = ("report_teacher_absence", "report_absence", "report_replacement", "teacher_absence_short_notice", "get_all_student_schedules", "delete_attendance_record", "edit_attendance_record", "waive_month_for_students")
 
 YEAR = date.today().year
 load_dotenv(override=True)
@@ -171,6 +175,34 @@ def _replacement_summary_lines(replacements: list[dict]) -> list[str]:
     return lines
 
 
+def _waive_summary_lines(waives: list[dict]) -> list[str]:
+    """What each waive changes, term by term."""
+    lines = []
+    planned = {}  # student id -> terms after the waives already listed above
+    for w in waives:
+        line = f"• Waive {calendar.month_name[w['month']]} for {w['name']}"
+        try:
+            student = get_student_by_name(w["name"])
+            before = planned.get(student.id) or get_terms(student.id)
+            after = plan_waive(before, w["month"], w.get("year"))
+        except AppError as e:
+            lines.append(f"{line} ⚠️ {e.detail}")
+            continue
+        planned[student.id] = after
+        lines.append(f"{line}:")
+        for i, new in enumerate(after):
+            old = before[i] if i < len(before) else None
+            if old == new:
+                continue
+            if old is None:
+                lines.append(f"   new term {_term_label_with_year(new)}")
+            elif old["term"] == new["term"]:
+                lines.append(f"   {_term_label_with_year(new)} (months stay the same)")
+            else:
+                lines.append(f"   {_term_label_with_year(old)} → {_term_label_with_year(new)}")
+    return lines
+
+
 def _pending_report_summary(intent: str, args: dict) -> str:
     if intent == "report_teacher_absence":
         # One entry marks EVERY student absent on that date — compact summary, no name list
@@ -193,6 +225,8 @@ def _pending_report_summary(intent: str, args: dict) -> str:
         lines = [f"• Delete {_record_line(r)}" for r in args["records"]]
     elif intent == "edit_attendance_record":
         lines = [f"• Move {_record_line(r)}" for r in args["records"]]
+    elif intent == "waive_month_for_students":
+        lines = _waive_summary_lines(args["waives"])
     else:  # report_replacement
         lines = _replacement_summary_lines(args["replacements"])
     return "You sure this correct ah:\n" + "\n".join(lines)
@@ -283,6 +317,14 @@ async def _finalize_report(message, context: ContextTypes.DEFAULT_TYPE, intent: 
             student_schedule_link = build_wa_link(student.phone_no, student_schedule)
             full_reply_text += f"To {student.name}:\n   - Schedule: {student_schedule_link}\n   - Notice: {short_notice_link}\n"
         await message.reply_text(full_reply_text)
+    elif intent == "waive_month_for_students":
+        for w in args["waives"]:
+            try:
+                student = get_student_by_name(w["name"])
+                waive_month(student.id, w["month"], w.get("year"))
+                await message.reply_text(f"✅ Waived {calendar.month_name[w['month']]} for {student.name}.")
+            except AppError as e:
+                await message.reply_text(f"⚠️ {w['name']}: {e.detail}")
     elif intent in ("delete_attendance_record", "edit_attendance_record"):
         records = []
         for r in args["records"]:
@@ -365,6 +407,10 @@ def _to_yyyymmdd_date(raw: str) -> date:
 def _term_label(term: dict) -> str:
     return ", ".join(month_num_to_str[m] for m in term["term"])
 
+def _term_label_with_year(term: dict) -> str:
+    # The year goes with the last month: "Nov, Dec, Jan 2027"
+    return f"{_term_label(term)} {term_months(term)[-1][0]}"
+
 def _build_term_schedule(student, term: dict) -> str:
     return build_full_schedule(
         name=student.name,
@@ -375,6 +421,7 @@ def _build_term_schedule(student, term: dict) -> str:
         replace_list=get_replacement_dates(student.id, term["id"]),
         term_year=term["year"],
         day_of_week=student.day_of_week,
+        waive_months=term.get("waive_months"),
     )
 
 def _count_pending(student, term: dict) -> int:
@@ -465,9 +512,8 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
             student = get_student_by_name(args["name"])
             if "relative" in args:
                 current, term = find_adjacent_term(student.id, args["relative"])
-                # The year goes with the last month: "Nov, Dec, Jan 2027"
                 not_found = (
-                    f"{student.name}'s current term is {_term_label(current)} {term_months(current)[-1][0]}, "
+                    f"{student.name}'s current term is {_term_label_with_year(current)}, "
                     f"and nothing is saved {'before' if args['relative'] == 'previous' else 'after'} it."
                 )
             elif "month" in args:

@@ -41,6 +41,11 @@ class FakeQuery:
         self.new = row
         return self
 
+    def upsert(self, rows):
+        for row in rows:
+            next(r for r in self.rows if r["id"] == row["id"]).update(row)
+        return types.SimpleNamespace(execute=lambda: types.SimpleNamespace(data=rows))
+
     def execute(self):
         if self.new is not None:
             row = {**self.new, "id": len(self.rows) + 1}

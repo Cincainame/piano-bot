@@ -1,3 +1,4 @@
+import calendar
 from datetime import date
 
 from app.exceptions import AppError
@@ -53,20 +54,38 @@ def term_months(term: dict) -> list[tuple[int, int]]:
     return months
 
 
+def _next_month(month: tuple[int, int]) -> tuple[int, int]:
+    return (month[0] + month[1] // 12, month[1] % 12 + 1)
+
+
+def _previous_month(month: tuple[int, int]) -> tuple[int, int]:
+    return (month[0], month[1] - 1) if month[1] > 1 else (month[0] - 1, 12)
+
+
 def _term_starting(year: int, month: int) -> dict:
     return {"year": year, "term": [(month - 1 + i) % 12 + 1 for i in range(MONTHS_PER_TERM)]}
 
 
 def _term_after(term: dict) -> dict:
-    year, month = term_months(term)[-1]
-    return _term_starting(year + 1, 1) if month == 12 else _term_starting(year, month + 1)
+    return _term_starting(*_next_month(term_months(term)[-1]))
+
+
+def covered_months(term: dict) -> list[tuple[int, int]]:
+    """Every month from the term's first to last, including any it skips:
+    December belongs to an [10, 11, 1] term even though it has no lessons.
+    A waived first month counts too: [1, 2, 3] with December waived starts in December."""
+    lessons = term_months(term)
+    first, last = lessons[0], lessons[-1]
+    while _previous_month(first)[1] in (term.get("waive_months") or []):
+        first = _previous_month(first)
+    months = [first]
+    while months[-1] < last:
+        months.append(_next_month(months[-1]))
+    return months
 
 
 def term_covers(term: dict, month: tuple[int, int]) -> bool:
-    """True from the term's first to last month, including any month it skips:
-    December belongs to an [10, 11, 1] term even though it has no lessons."""
-    months = term_months(term)
-    return months[0] <= month <= months[-1]
+    return month in covered_months(term)
 
 
 def _find_covering(terms: list[dict], month: tuple[int, int]) -> dict | None:
@@ -154,7 +173,74 @@ def find_term_by_month(student_id: int, month: int, year: int | None = None) -> 
     """The saved term covering a month, or the latest one that does if no year
     is given. Never creates a term."""
     for term in reversed(get_terms(student_id)):
-        years = [year] if year else [term["year"], term["year"] + 1]
-        if any(term_covers(term, (y, month)) for y in years):
+        if any(m == month and year in (None, y) for y, m in covered_months(term)):
             return term
     return None
+
+
+def plan_waive(terms: list[dict], month: int, year: int | None = None) -> list[dict]:
+    """`terms` as they would be after waiving a month: its term gets another
+    month at the end, and later terms move to follow on. Saves nothing.
+
+    Without a year, the latest term with that month is used. The term after the
+    last saved one can be waived too; it is then added to the result."""
+    today = date.today()
+    upcoming = _term_after(terms[-1]) if terms else _term_starting(today.year, today.month)
+    known = terms + [upcoming]
+
+    def wanted(m: tuple[int, int]) -> bool:
+        return m[1] == month and year in (None, m[0])
+
+    found = [(i, m) for i, t in enumerate(known) for m in covered_months(t) if wanted(m)]
+    if not found:
+        # The month right before a term was already left out by hand: only its label is missing
+        before = [(i, _previous_month(covered_months(t)[0])) for i, t in enumerate(known)]
+        found = [(i, m) for i, m in before if wanted(m)]
+    name = f"{calendar.month_name[month]} {year or ''}".strip()
+    if not found:
+        raise AppError(status_code=404, detail=f"No term covers {name}.")
+    index, target = found[-1]
+    if month in (known[index].get("waive_months") or []):
+        raise AppError(status_code=400, detail=f"{name} is already waived.")
+
+    affected = terms[index:] or [upcoming]
+    lessons = {m for t in affected for m in term_months(t)}
+    waived = {m for t in affected for m in covered_months(t) if m[1] in (t.get("waive_months") or [])} | {target}
+    current = min(target, covered_months(affected[0])[0])
+    replanned = []
+    for term in affected:
+        months, waived_here = [], []
+        while len(months) < len(term["term"]):
+            if current in waived:
+                waived_here.append(current[1])
+            elif current in lessons or current > max(lessons):  # else: left out by hand, keep it out
+                months.append(current)
+            current = _next_month(current)
+        replanned.append({
+            **term, "year": months[0][0], "term": [m for _, m in months], "waive_months": waived_here,
+        })
+    return terms[:index] + replanned
+
+
+def waive_month(student_id: int, month: int, year: int | None = None) -> None:
+    """Save plan_waive's result, and move absences whose date is now in another term."""
+    before = get_terms(student_id)
+    after = plan_waive(before, month, year)
+    changed = [t for t in after if t not in before]
+    if "id" not in changed[0]:  # the upcoming term, which nothing is recorded in yet
+        add_term_db(TermCreate(student_id=student_id, **changed[0]))
+        return
+
+    # One request, so the terms can't end up half moved
+    if not supabase.table("term").upsert(changed).execute().data:
+        raise AppError(status_code=400, detail="Update failed")
+
+    changed_ids = {t["id"] for t in changed}
+    moved = []
+    for absence in supabase.table("absence").select("*").eq("student_id", student_id).execute().data:
+        day = date.fromisoformat(absence["absent_date"])
+        term = _find_covering(after, (day.year, day.month))
+        if absence["term_id"] in changed_ids and term and term["id"] != absence["term_id"]:
+            moved.append({**absence, "term_id": term["id"]})
+    if moved and not supabase.table("absence").upsert(moved).execute().data:
+        raise AppError(status_code=400, detail="Terms were updated, but moving the absences failed")

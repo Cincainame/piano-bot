@@ -92,12 +92,15 @@ def build_full_schedule(
     special_list=None,
     term_year: int = None,
     day_of_week: str = "Saturday",
+    waive_months: list[int] = None,
 ) -> str:
     """
     Main entry point. absent_list / replace_list: lists of 'YYYY-MM-DD' strings.
+    waive_months: months with no lessons; their absences are left out of the text.
     special_list: list of (info_string, slot_index) tuples.
     """
-    absent_list = absent_list or []
+    waive_months = waive_months or []
+    absent_list = [d for d in absent_list or [] if dateFormatter(d).month not in waive_months]
     replace_list = replace_list or []
     special_list = special_list or []
 
@@ -116,7 +119,9 @@ def build_full_schedule(
     for info, idx in special_list:
         all_dates.insert(idx - 1, (info, "✅"))
 
-    lines = [f"{name} Piano Semester ({months_str})", day_time + " " + short_range(f"{start_time}-{end_time}"), ""]
+    lines = [f"{name} Piano Semester ({months_str})", day_time + " " + short_range(f"{start_time}-{end_time}")]
+    lines += [f"{calendar.month_name[m]} waived" for m in waive_months]
+    lines.append("")
     lessonCount = 0
     for d, status in all_dates:
         if lessonCount < lessons_per_term:

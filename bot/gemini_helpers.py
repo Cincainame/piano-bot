@@ -146,6 +146,19 @@ def _build_tools() -> types.Tool:
             ),
         ),
         types.FunctionDeclaration(
+            name="waive_month_for_students",
+            description="Waive a whole month for one or more students, so it has no lessons and the term gets another month instead, e.g. 'Waive December for Tara' -> month 12. Only give year if the user says one.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"waives": types.Schema(type="ARRAY", items=types.Schema(
+                    type="OBJECT",
+                    properties={"name": name_schema, "month": types.Schema(type="INTEGER"), "year": types.Schema(type="INTEGER")},
+                    required=["name", "month"],
+                ))},
+                required=["waives"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="delete_attendance_record",
             description="Delete/remove/undo absences or replacement classes that were already recorded, by their date (dd-mm-yyyy format). To undo or cancel a teacher absence, use record_type 'absence' and name 'everyone'. If the user gives no date, ask for it.",
             parameters=types.Schema(

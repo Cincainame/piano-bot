@@ -54,6 +54,7 @@ class Term(Base):
     year: Mapped[int] = mapped_column(Integer, nullable=False)
     term: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False)
 
+    waive_months: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False, server_default="{}")
     student: Mapped[Student] = relationship(back_populates="terms")
     replacements: Mapped[list["Replacement"]] = relationship(
         back_populates="term", cascade="all, delete-orphan"

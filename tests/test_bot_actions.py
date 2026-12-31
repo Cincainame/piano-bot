@@ -157,8 +157,11 @@ class BotActionsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_view_previous_and_next_term(self):
         view = {"name": "Joanne", "relative": "next"}
-        with self.assertRaisesRegex(AppError, "Joanne has no saved next term."):
-            await self.ask("get_schedule_for_term", view)
+        for relative, side in (("next", "after"), ("previous", "before")):
+            with self.assertRaisesRegex(
+                AppError, f"Joanne's current term is Oct, Nov, Dec 2026, and nothing is saved {side} it."
+            ):
+                await self.ask("get_schedule_for_term", {"name": "Joanne", "relative": relative})
         for year, months in ((2026, [7, 8, 9]), (2027, [1, 2, 3])):
             db.table("term").insert({"student_id": 1, "year": year, "term": months}).execute()
         self.assertIn("Jan, Feb, Mar", (await self.ask("get_schedule_for_term", view)).replies[0])
@@ -166,6 +169,11 @@ class BotActionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Jul, Aug, Sep", (await self.ask("get_schedule_for_term", view)).replies[0])
         with self.assertRaisesRegex(AppError, "Which term"):
             await self.ask("get_schedule_for_term", {"name": "Joanne"})
+
+    async def test_no_previous_term_when_current_crosses_new_year(self):
+        db.tables["term"] = [{"id": 1, "student_id": 1, "year": 2026, "term": [11, 12, 1]}]
+        with self.assertRaisesRegex(AppError, "current term is Nov, Dec, Jan 2027, and nothing is saved before it."):
+            await self.ask("get_schedule_for_term", {"name": "Joanne", "relative": "previous"})
 
     async def test_viewing_a_missing_term_creates_nothing(self):
         with self.assertRaisesRegex(AppError, "Joanne has no saved term covering Jan 2027."):

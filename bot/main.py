@@ -33,6 +33,7 @@ from app.services.term import (
     get_or_create_term_for_date,
     get_previous_term,
     preview_term_for_date,
+    term_months,
 )
 from app.services.students import get_all_students, get_student_by_name
 from app.services.attendance import get_absent_dates, get_replacement_dates
@@ -463,15 +464,20 @@ async def dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE, intent, a
         case "get_schedule_for_term":
             student = get_student_by_name(args["name"])
             if "relative" in args:
-                wanted = f"{args['relative']} term"
-                term = find_adjacent_term(student.id, args["relative"])
+                current, term = find_adjacent_term(student.id, args["relative"])
+                # The year goes with the last month: "Nov, Dec, Jan 2027"
+                not_found = (
+                    f"{student.name}'s current term is {_term_label(current)} {term_months(current)[-1][0]}, "
+                    f"and nothing is saved {'before' if args['relative'] == 'previous' else 'after'} it."
+                )
             elif "month" in args:
-                wanted = f"term covering {month_num_to_str[args['month']]} {args.get('year', '')}".strip()
+                month = f"{month_num_to_str[args['month']]} {args.get('year', '')}".strip()
+                not_found = f"{student.name} has no saved term covering {month}."
                 term = find_term_by_month(student.id, args["month"], args.get("year"))
             else:
                 raise AppError(400, "Which term? Tell me a month, or say previous or next term.")
             if not term:
-                raise AppError(404, f"{student.name} has no saved {wanted}.")
+                raise AppError(404, not_found)
             # The schedule text has no year, so say which one this is
             await update.message.reply_text(f"{student.name}'s {_term_label(term)} term (starts {term['year']}):")
             await send_draft(update.message, student.name, _build_term_schedule(student, term))

@@ -141,13 +141,13 @@ def get_previous_term(student_id: int, term: dict) -> dict | None:
     return earlier[-1] if earlier else None
 
 
-def find_adjacent_term(student_id: int, which: str) -> dict | None:
-    """The saved term "previous" or "next" to the current one. Never creates a term."""
+def find_adjacent_term(student_id: int, which: str) -> tuple[dict, dict | None]:
+    """The current term, and the saved one "previous" or "next" to it. Never creates a term."""
     current = preview_term_for_date(student_id, date.today(), allow_upcoming=True)
     if which == "previous":
-        return get_previous_term(student_id, current)
+        return current, get_previous_term(student_id, current)
     end = term_months(current)[-1]
-    return next((t for t in get_terms(student_id) if term_months(t)[0] > end), None)
+    return current, next((t for t in get_terms(student_id) if term_months(t)[0] > end), None)
 
 
 def find_term_by_month(student_id: int, month: int, year: int | None = None) -> dict | None:
